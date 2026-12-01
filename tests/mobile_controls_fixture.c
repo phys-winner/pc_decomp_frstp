@@ -1,5 +1,9 @@
 #include "mobile_controls.h"
 #include "port_settings.h"
+#include "../android/vulkan/texture_memory_defaults.h"
+#include "../android/host/world_texture_budget.h"
+#include "../android/host/memory_capture.h"
+#include "../android/vulkan/load_memory_policy.h"
 #include <assert.h>
 #include <stdlib.h>
 #include <string.h>
@@ -7,7 +11,12 @@
 #include <stdio.h>
 #include <time.h>
 static uint64_t test_milliseconds=1000;
+static unsigned f1_backing_calls;
+static float f1_header_em=6;
+static float f1_backing_matrix[16],f1_backing_color[4];
 int clock_gettime(clockid_t clock,struct timespec *now){(void)clock;now->tv_sec=test_milliseconds/1000;now->tv_nsec=(test_milliseconds%1000)*1000000;return 0;}
+// Property readers using wall time share the deterministic fixture clock.
+time_t time(time_t *result){time_t now=(time_t)(test_milliseconds/1000);if(result)*result=now;return now;}
 
 /* Camera calls in the fixture model separate frames, including snapshots of synthetic UI edits. */
 static void fixture_camera_frame(CPU *cpu){
@@ -18,14 +27,21 @@ static void fixture_camera_frame(CPU *cpu){
 
 #ifdef __ANDROID__
 static const char *test_ui_rows="";
+static const char *test_ui_fix="";
+static const char *test_q26_probe="";
+const char *test_gesture_mask="";
 int __system_property_get(const char *name,char *value){
-    const char *setting=strcmp(name,"debug.fp.ui_rows")?"":test_ui_rows;
+    const char *setting=!strcmp(name,"debug.fp.ui_rows")?test_ui_rows:!strcmp(name,"debug.fp.gesture")?test_gesture_mask:!strcmp(name,"debug.fp.ui_fix")?test_ui_fix:!strcmp(name,"debug.fp.q26_probe")?test_q26_probe:"";
     strcpy(value,setting);
     return (int)strlen(setting);
 }
 static void fixture_ui_rows(const char *value){test_ui_rows=value;}
+static void fixture_ui_fix(const char *value){test_ui_fix=value;test_milliseconds+=2100;}
+static void fixture_q26_probe(const char *value){test_q26_probe=value;}
 #else
 static void fixture_ui_rows(const char *value){assert(setenv("debug.fp.ui_rows",value,1)==0);}
+static void fixture_ui_fix(const char *value){assert(setenv("debug.fp.ui_fix",value,1)==0);test_milliseconds+=2100;}
+static void fixture_q26_probe(const char *value){assert(setenv("debug.fp.q26_probe",value,1)==0);}
 #endif
 
 int64_t g_image_delta;
@@ -33,21 +49,39 @@ int win64_skip_intro;
 static unsigned scale=150,pan_calls,turn_calls,resize_calls,building_calls,position_calls,speed_calls,pause_calls,debug_calls;
 static unsigned switch_active;
 int frostpunk_switch_ui(void){return switch_active;}
+static float test_display_aspect=16.f/9.f;
+float frostpunk_display_aspect(void){return test_display_aspect;}
 static float pan_distance,turn_angle;
+static unsigned focus_calls,focus_zoom_calls;
+static float focus_heading,focus_destination[4],focus_distance;
 static float building_angle;
 static unsigned layout_relayout_calls;
+static unsigned defer_construction_size;
 static float test_ime_fraction=1;
 static uint64_t test_ime_editor;
 static unsigned message_wrap_calls;
 enum { REVIEW_TECH=47101, REVIEW_EVENT, REVIEW_MAP_TEXT, REVIEW_CAPTION, REVIEW_IDLE, REVIEW_HEAT, REVIEW_OBJECTIVE };
 static unsigned table_row_calls;
 static unsigned scrollbar_refresh_calls;
+/* g1 round 2 models requested-size/transform commands that have not drained yet. */
+static unsigned g1_deferred_fixture,g1_transform_invalidations;
+static unsigned g1_photo_reparents;
+static unsigned g2_deferred_fixture,g2_long_workforce,g2_forbid_size_consumer;
+typedef struct {uint64_t node,target;float value[4];} g2_queued_command;
+static g2_queued_command g2_queue[512];static unsigned g2_queue_count;
+static void g2_queue_command(uint64_t node,uint64_t target,uint64_t value){
+    assert(g2_queue_count<512);g2_queued_command *q=&g2_queue[g2_queue_count++];q->node=node;q->target=target;
+    memcpy(q->value,(void*)(uintptr_t)value,16);
+}
+static unsigned g2_defer_node(uint64_t node){
+    unsigned id=rd32(node+0x1e4);return g2_deferred_fixture&&((id>=53002&&id<=53009)||id==53013||id==53016||(id>=54000&&id<=54020));
+}
 static unsigned technology_focus_calls;
 static float technology_focus_x,technology_focus_y;
 float fp_mobile_ime_visible_fraction(void){return test_ime_fraction;}
 uint64_t fp_mobile_text_focused_editor(void){return test_ime_editor;}
 static _Alignas(16) unsigned char component[0x80];
-uint32_t fp_port_setting_get(uint32_t id){if(id==FP_SETTING_TOUCH_OFFSET)return 64;assert(id==FP_SETTING_UI_SCALE);return scale;}
+uint32_t fp_port_setting_get(uint32_t id){assert(id==FP_SETTING_UI_SCALE);return scale;}
 int fp_port_free_building_pending(void){return 0;}
 void fp_port_setting_set(uint32_t id,uint32_t value){(void)id;(void)value;assert(!"unexpected settings write");}
 void *win64_pointer(uint64_t p,size_t n,int w){(void)n;(void)w;assert(p);return (void*)(uintptr_t)p;}
@@ -56,13 +90,24 @@ static void created_original(CPU*c){(void)c;}
 void dispatch(CPU *c,uint64_t target){
     if(target==UINT64_C(0x140ec4c70)){
         ++resize_calls;memcpy((void*)(uintptr_t)(c->rcx+0x210),(void*)(uintptr_t)c->rdx,16);
+        uint32_t resize_id=rd32(c->rcx+0x1e4);
+        if(g2_defer_node(c->rcx))g2_queue_command(c->rcx,UINT64_C(0x140f99fb0),c->rdx);
+        if(resize_id>=53004&&resize_id<=53006&&!g2_defer_node(c->rcx)){
+            wrss(c->rcx+0xd0,-rdss(c->rdx)*.5f);wrss(c->rcx+0xd4,-rdss(c->rdx+4)*.5f);
+        }
         const char *name=(const char*)(uintptr_t)rd64(c->rcx+0x1d8);
         uint64_t parent=rd64(c->rcx+0x230),root=parent?rd64(parent+0x230):0;
         const char *owner=root?(const char*)(uintptr_t)rd64(root+0x1d8):NULL;
-        if(!name||strcmp(name,"Background")||!owner||strcmp(owner,"EXT_MESSAGE_SCOUTS_PANEL"))
+        if(!g2_defer_node(c->rcx)&&!(defer_construction_size&&name&&!strcmp(name,"BUILDING_SCROLL_PANE"))
+           &&(!g1_deferred_fixture||rd32(c->rcx+0x1e4)<48200||rd32(c->rcx+0x1e4)>48300)
+           &&(!name||strcmp(name,"Background")||!owner||strcmp(owner,"EXT_MESSAGE_SCOUTS_PANEL")))
             memcpy((void*)(uintptr_t)(c->rcx+0x100),(void*)(uintptr_t)c->rdx,16);
     }
-    else if(target==UINT64_C(0x140f99fb0)){memcpy((void*)(uintptr_t)(c->rcx+0x100),(void*)(uintptr_t)c->rdx,16);}
+    else if(target==UINT64_C(0x140f99fb0)){
+        assert(!g2_forbid_size_consumer);
+        memcpy((void*)(uintptr_t)(c->rcx+0x100),(void*)(uintptr_t)c->rdx,16);
+        unsigned id=rd32(c->rcx+0x1e4);if(id>=53004&&id<=53006){wrss(c->rcx+0xd0,-rdss(c->rdx)*.5f);wrss(c->rcx+0xd4,-rdss(c->rdx+4)*.5f);}
+    }
     else if(target==UINT64_C(0x140fb3c50)){assert(!rd8(c->rcx+0x40e));wr8(c->rcx+0x40e,1);}
     else if(target==UINT64_C(0x140fb4090)){
         assert(rd8(c->rcx+0x40e)&&rdss(c->rcx+0x37c)>0);wr8(c->rcx+0x40e,0);++message_wrap_calls;
@@ -70,14 +115,44 @@ void dispatch(CPU *c,uint64_t target){
         float measured=rdss(c->rcx+0x4d4);
         uint32_t id=rd32(c->rcx+0x1e4);
         float font=rdss(c->rcx+0x3a0);
-        if(id==47006)wrss(c->rcx+0x4d4,font>12?32:20);
+        if(id==150003){
+            wrss(c->rcx+0x4d0,font*f1_header_em);wrss(c->rcx+0x4d4,font*1.1f);
+        }
+        else if(id==53016){
+            float width=font*(g2_long_workforce?150.f:78.371f)/21,height=font*1.1f,wrap=rdss(c->rcx+0x37c);
+            if(rd8(c->rcx+0x384)&&width>wrap){height*=ceilf(width/wrap);width=wrap;}
+            wrss(c->rcx+0x4d0,width);wrss(c->rcx+0x4d4,height);
+        }
+        else if(id==53004||id==53039){
+            wrss(c->rcx+0x4d0,font*(id==53004?258.168f/34:116.807f/22));wrss(c->rcx+0x4d4,font*1.1f);
+        }
+        else if(id>=58000&&id<58032){wrss(c->rcx+0x4d0,font*3);wrss(c->rcx+0x4d4,font*1.1f);}
+        else if(id==47006)wrss(c->rcx+0x4d4,font>12?32:20);
         else if(id>=REVIEW_TECH&&id<=REVIEW_OBJECTIVE){
             float width=font*(id==REVIEW_HEAT?8:4);
             float height=id==REVIEW_EVENT?(font>13?160:99):id==REVIEW_MAP_TEXT?(font>14?105:63):
                 id==REVIEW_OBJECTIVE?(font>12?56:24):font;
             wrss(c->rcx+0x4d0,width);wrss(c->rcx+0x4d4,height);
         }
+        else if((id>=112200&&id<112300)||(id>=116200&&id<116300)){assert(measured>0);}
         else if(measured<60)wrss(c->rcx+0x4d4,40);
+    }
+    else if(target==UINT64_C(0x140f9cfe0)){
+        assert(rd32(c->rcx+0x48)==1&&rdss(c->rcx+0x100)==450&&rdss(c->rcx+0x104)==405);
+        memcpy(f1_backing_matrix,(void*)(uintptr_t)c->rdx,sizeof(f1_backing_matrix));
+        memcpy(f1_backing_color,(void*)(uintptr_t)c->r8,sizeof(f1_backing_color));++f1_backing_calls;
+    }
+    else if(target==UINT64_C(0x140ec0290)){
+        uint64_t parent=c->rcx,node=c->rdx,before=c->r8,old=rd64(node+0x230);
+        assert(parent&&node&&old!=parent&&(!before||rd64(before+0x230)==parent));
+        uint64_t prev=rd64(node+0x238),next=rd64(node+0x240);
+        if(prev)wr64(prev+0x240,next);else if(old)wr64(old+0x220,next);
+        if(next)wr64(next+0x238,prev);else if(old)wr64(old+0x228,prev);
+        prev=before?rd64(before+0x238):rd64(parent+0x228);
+        wr64(node+0x230,parent);wr64(node+0x238,prev);wr64(node+0x240,before);
+        if(prev)wr64(prev+0x240,node);else wr64(parent+0x220,node);
+        if(before)wr64(before+0x238,node);else wr64(parent+0x228,node);
+        ++g1_photo_reparents;
     }
     else if(target==UINT64_C(0x140ec39c0)){
         wr32(c->rcx+0x138,(uint32_t)c->rdx);
@@ -101,9 +176,15 @@ void dispatch(CPU *c,uint64_t target){
         wrss(table+0x324,y);
     }
     else if(target==UINT64_C(0x141a60190)){assert(rd32(c->rcx+0xd0)==2);wr32(c->rcx+0xd0,1);}
-    else if(target==UINT64_C(0x140ec46e0)){memcpy((void*)(uintptr_t)(c->rcx+0xf0),(void*)(uintptr_t)c->rdx,16);}
+    else if(target==UINT64_C(0x140ec46e0)){
+        if(g2_defer_node(c->rcx))g2_queue_command(c->rcx,UINT64_C(0x140ec46e0),c->rdx);
+        if(!g2_defer_node(c->rcx)&&(!g1_deferred_fixture||rd32(c->rcx+0x1e4)<48200||rd32(c->rcx+0x1e4)>48300))
+            memcpy((void*)(uintptr_t)(c->rcx+0xf0),(void*)(uintptr_t)c->rdx,16);
+    }
+    else if(target==UINT64_C(0x140f95a20)){++g1_transform_invalidations;}
     else if(target==UINT64_C(0x140ec4b90)){memcpy((void*)(uintptr_t)(c->rcx+0x110),(void*)(uintptr_t)c->rdx,16);}
-    else if(target==UINT64_C(0x140ec3fd0)){++position_calls;CPU rendered=*c;fp_mobile_ui_position(&rendered,position_original);}
+    else if(target==UINT64_C(0x140ec3fd0)){++position_calls;if(g2_defer_node(c->rcx))g2_queue_command(c->rcx,UINT64_C(0x140f99f00),c->rdx);else{CPU rendered=*c;fp_mobile_ui_position(&rendered,position_original);}}
+    else if(target==UINT64_C(0x140f99f00)){CPU rendered=*c;fp_mobile_ui_position(&rendered,position_original);}
     else if(target==UINT64_C(0x141107de0)){
         ++speed_calls;assert(c->rdx<3&&c->r8==0);
         wrss(rd64(GVA(0x142b8b390))+0xd0,rdss(GVA(0x142b93b74)+c->rdx*4));
@@ -113,6 +194,19 @@ void dispatch(CPU *c,uint64_t target){
     }
     else if(target==UINT64_C(0x141aaa610)){++building_calls;assert(c->rdx==0x23);}
     else if(target==UINT64_C(0x1419ed000)){++debug_calls;assert(c->rdx==2&&c->r8==0);}
+    else if(target==UINT64_C(0x14124c6a0)){c->rax=rd64(c->rcx);}
+    else if(target==UINT64_C(0x1412537f0)){++focus_zoom_calls;wr32(c->rcx+0x1f4,(unsigned)c->rdx);wrss(rd64(c->rcx+0xa0)+0x30,999);}
+    else if(target==UINT64_C(0x14124dcd0)){}
+    else if(target==UINT64_C(0x14124d360)){
+        focus_heading=c->xmm[3].f32[0];focus_distance=rdss(c->rsp+0x30);
+        memcpy((void*)(uintptr_t)c->rdx,(void*)(uintptr_t)c->r8,16);wrss(c->rdx+4,rdss(c->rdx+4)+focus_distance);
+    }
+    else if(target==UINT64_C(0x141c36060)){
+        ++focus_calls;assert(c->xmm[3].f32[0]==.5f&&rd32(c->rsp+0x28)==0);
+        memcpy(focus_destination,(void*)(uintptr_t)c->r8,16);
+        /* A move schedules interpolation; it must not write the visible eye here. */
+    }
+    else if(target==UINT64_C(0x14124d730)){c->xmm[0].f32[0]=-45;}
     else if(target==UINT64_C(0x141c365d0)){
         ++pan_calls;pan_distance+=c->xmm[2].f32[0];
         float next[4];memcpy(next,(void*)(uintptr_t)(c->rcx+0x30),16);next[0]+=c->xmm[2].f32[0];
@@ -134,6 +228,17 @@ static void template_original(CPU*c){
 }
 #include "mobile_bottom_fixture.inc"
 #include "mobile_newsflash_fixture.inc"
+#include "mobile_g1_round2_fixture.inc"
+static void check_layout_registry_bound(void){
+    for(unsigned which=0;which<2;++which){
+        assert(fp_mobile_layout_registry_count(which)<=512);
+        assert(fp_mobile_layout_registry_slots(which)<=512);
+    }
+}
+#include "mobile_g1_round3_fixture.inc"
+#include "mobile_g1_round4_fixture.inc"
+#include "mobile_g1_round5_fixture.inc"
+#include "mobile_g1_round7_fixture.inc"
 #include "mobile_law_selected_fixture.inc"
 #include "mobile_dialog_affine_fixture.inc"
 #include "mobile_dialog_popup_fixture.inc"
@@ -145,7 +250,16 @@ static void template_original(CPU*c){
 #include "mobile_diary_fixture.inc"
 #include "mobile_selection_close_fixture.inc"
 #include "mobile_phone_panels_fixture.inc"
+#include "mobile_selection_rows_fixture.inc"
 #include "mobile_switch_panels_fixture.inc"
+#include "mobile_phone_readability_fixture.inc"
+
+/* Match the screen wrapper's before -> native layout -> after contract for
+ * the older survey assertions below, including Q22's final body fitting. */
+static void fixture_ui_completed(CPU *cpu){
+    uint64_t screen=cpu->rcx;fp_mobile_ui_before(cpu);fp_mobile_ui_after(cpu,screen);
+}
+#define fp_mobile_ui_before fixture_ui_completed
 static void check_mobile_bottom_family(CPU *cpu){
     _Alignas(16) unsigned char screen[0x3c0]={0},issues[0x280]={0},search[0x280]={0};
     uint64_t saved=cpu->rcx;cpu->rcx=(uintptr_t)screen;
@@ -205,6 +319,43 @@ static void check_mobile_bottom_family(CPU *cpu){
     assert(rdss((uintptr_t)search+0xc0)==-142&&rdss((uintptr_t)search+0xc4)==-54);cpu->rcx=saved;
     assert(rdss((uintptr_t)major+0xc0)==0&&rdss((uintptr_t)minor+0xc0)==90&&rdss((uintptr_t)minor+0xc4)==81);
 }
+static void check_tablet_hud(CPU *cpu){
+    static _Alignas(16) unsigned char screen[0x3c0],group[0x280],buttons[2][0x300];
+    uint64_t saved=cpu->rcx;cpu->rcx=(uintptr_t)screen;
+    wr64((uintptr_t)screen+0x220,(uintptr_t)group);
+    wr64((uintptr_t)group+0x1d8,(uintptr_t)"MAIN_BUTTONS");
+    wr64((uintptr_t)group+0x220,(uintptr_t)buttons[0]);
+    wrss((uintptr_t)group+0xc0,-302);wrss((uintptr_t)group+0xc4,165);
+    wrss((uintptr_t)group+0xf0,1);wrss((uintptr_t)group+0xf4,1);
+    for(unsigned i=0;i<2;++i){
+        uint64_t b=(uintptr_t)buttons[i];
+        wr64(b+0x1d8,(uintptr_t)(i?"ECONOMY_BUTTON":"SOCIOTECH_BUTTON"));wr32(b+0x1e4,74001+i);
+        wr64(b+0x230,(uintptr_t)group);if(!i)wr64(b+0x240,(uintptr_t)buttons[1]);
+        wrss(b+0xc0,i?830:765);wrss(b+0xc4,154);wrss(b+0xd0,-30);wrss(b+0xd4,-30);
+        wrss(b+0xf0,1);wrss(b+0xf4,1);wrss(b+0x100,60);wrss(b+0x104,60);
+        wrss(b+0x210,60);wrss(b+0x214,60);
+    }
+    const float aspects[]={1.6f,16.f/9.f,20.f/9.f};
+    for(unsigned a=0;a<3;++a){
+        test_display_aspect=aspects[a];scale=200;
+        for(unsigned pass=0;pass<4;++pass){
+            CPU before=*cpu;fp_mobile_ui_before(cpu);assert(!memcmp(cpu,&before,sizeof(before)));
+            for(unsigned i=0;i<2;++i){
+                uint64_t b=(uintptr_t)buttons[i];float y=rdss(b+0xc4);
+                assert(y==(a<2?90:154));assert(rdss(b+0xc0)==(i?830:765)+(a<2?16:0));
+                if(a<2)assert(165+y+30<300); /* Circle ends above population frame. */
+                if(a<2&&!i)assert(-302+rdss(b+0xc0)-30>440); /* Londoners timer ends at x440. */
+                assert(rdss(b+0xf0)==1&&rdss(b+0x100)==60);
+            }
+        }
+        scale=100;fp_mobile_ui_before(cpu);
+        for(unsigned i=0;i<2;++i){
+            assert(rdss((uintptr_t)buttons[i]+0xc4)==154);
+            assert(rdss((uintptr_t)buttons[i]+0xc0)==(i?830:765));
+        }
+    }
+    test_display_aspect=16.f/9.f;cpu->rcx=saved;
+}
 static void check_population_inputs(CPU *cpu){
     static _Alignas(16) unsigned char storage[8][0x3c0],controller[0x180];
     uint64_t nodes[8];for(unsigned i=0;i<8;++i)nodes[i]=(uintptr_t)storage[i];
@@ -236,14 +387,17 @@ static void check_mobile_technology(CPU *cpu){
     uint64_t nodes[23];for(unsigned i=0;i<23;++i)nodes[i]=(uintptr_t)storage[i];
     const char *names[]={"","EXT_TECHNOLOGY_PANEL","FRAME","ANI","TECHTREE_PARENT","TECHTREE","CANVAS_CONTENT_PANEL","DETAILS_WINDOW","bottom","TOTAL_PROGRESS","ALL_EMPLOYEES_TEXT","CITY_RESOURCES_LAYOUT",
         "MAIN_LAYOUT","INFO_PANE_LAYOUT","TABS_LAYOUT","TAB_BUTTON","clip","show_anim","move_anim","NAME_TEXT","GOAL_ENTRIES_SCROLL_PANE","GOAL_ENTRY","TECH_ENTRY"};
-    const unsigned parents[]={0,0,1,2,3,4,5,4,3,8,8,3,7,12,4,14,15,16,17,18,4,20,6};
+    /* S14: ANI is a direct child of EXT_TECHNOLOGY_PANEL. */
+    const unsigned parents[]={0,0,1,1,3,4,5,4,3,8,8,3,7,12,4,14,15,16,17,18,4,20,6};
     for(unsigned i=0;i<23;++i){
         wr64(nodes[i],GVA(i==0?0x141D7B0B0:(i==5||i==20)?0x141DA74C8:i==19?0x141DED7D8:0x141D78A60));wr64(nodes[i]+0x1d8,(uintptr_t)names[i]);wr32(nodes[i]+0x1e4,4200+i);
         wrss(nodes[i]+0xf0,1);wrss(nodes[i]+0xf4,1);wrss(nodes[i]+0x210,i==1?900:i==6?1112:1280);wrss(nodes[i]+0x214,i==6?700:600);
         wrss(nodes[i]+0x100,rdss(nodes[i]+0x210));wrss(nodes[i]+0x104,rdss(nodes[i]+0x214));
+        wrss(nodes[i]+0x12c,1);
         if(i){wr64(nodes[i]+0x230,nodes[parents[i]]);uint64_t child=rd64(nodes[parents[i]]+0x220);
             if(child){while(rd64(child+0x240))child=rd64(child+0x240);wr64(child+0x240,nodes[i]);}else wr64(nodes[parents[i]]+0x220,nodes[i]);}
     }
+    wr32(nodes[1]+0x270,1); /* Native Show(true) on the technology root. */
     wr32(nodes[5]+0x1e0,0x04300201);wr32(nodes[5]+0x370,3);wr32(nodes[20]+0x1e0,0x00300211);wr32(nodes[20]+0x370,3);
     wrss(nodes[9]+0x100,200);wrss(nodes[9]+0x104,30);wrss(nodes[10]+0x100,339);wrss(nodes[10]+0x104,64);
     wrss(nodes[11]+0x100,473);wrss(nodes[11]+0x104,60);
@@ -258,26 +412,28 @@ static void check_mobile_technology(CPU *cpu){
     unsigned focus_before=technology_focus_calls;
     uint64_t saved=cpu->rcx;cpu->rcx=nodes[0];scale=200;fp_mobile_ui_before(cpu);
     assert(rdss(nodes[1]+0xf0)==1&&rdss(nodes[1]+0x210)==640);
-    assert(technology_focus_calls==focus_before+1&&fabsf(technology_focus_x-(648-338/.55f/2))<.001f&&fabsf(technology_focus_y-(424-224/.55f/2))<.001f);
+    /* Q24 uses a 268 x 202 selected viewport at .72 scale (536 wide without details). */
+    assert(technology_focus_calls==focus_before+1&&fabsf(technology_focus_x-(648-268/.72f/2))<.001f&&fabsf(technology_focus_y-(424-202/.72f/2))<.001f);
     assert(rdss(nodes[21]+0xc4)==56);
     wrss(nodes[6]+0xc4,-120);wrss(nodes[21]+0xc4,300);
     fp_mobile_ui_before(cpu);assert(technology_focus_calls==focus_before+1&&rdss(nodes[21]+0xc4)==16);
-    wr64(tech+0xe0,2);fp_mobile_ui_before(cpu);assert(technology_focus_calls==focus_before+2&&fabsf(technology_focus_x-(748-338/.55f/2))<.001f);
-    assert(fabsf(rdss(nodes[5]+0x210)*rdss(nodes[5]+0xf0)-338)<.001f&&fabsf(rdss(nodes[5]+0x214)*rdss(nodes[5]+0xf4)-224)<.001f&&rd32(nodes[5]+0x370)==1);
+    wr64(tech+0xe0,2);fp_mobile_ui_before(cpu);assert(technology_focus_calls==focus_before+2&&fabsf(technology_focus_x-(748-268/.72f/2))<.001f);
+    assert(fabsf(rdss(nodes[5]+0x210)*rdss(nodes[5]+0xf0)-268)<.001f&&fabsf(rdss(nodes[5]+0x214)*rdss(nodes[5]+0xf4)-202)<.001f&&rd32(nodes[5]+0x370)==1);
     assert((rd32(nodes[5]+0x1e0)&0x04000010)==0x04000010&&(rd32(nodes[20]+0x1e0)&0x04000010)==0x04000010);
     assert(rdss(nodes[6]+0x210)==1112&&rdss(nodes[6]+0x214)==700&&rdss(nodes[6]+0xf0)==1);
-    assert(rdss(nodes[7]+0xc0)>300&&fabsf(rdss(nodes[7]+0xf0)-.65625f)<.001f&&rdss(nodes[13]+0xc4)==0);
+    assert(rdss(nodes[7]+0xc0)>300&&fabsf(rdss(nodes[7]+0xf0)-256.f/317)<.001f&&rdss(nodes[13]+0xc4)==0);
     assert(rdss(nodes[5]+0xc0)+rdss(nodes[5]+0x100)*rdss(nodes[5]+0xf0)<=rdss(nodes[7]+0xc0));
     assert(rdss(nodes[20]+0xf0)==rdss(nodes[5]+0xf0));
     assert(rdss(nodes[9]+0xc4)+rdss(nodes[8]+0xc4)+30*rdss(nodes[9]+0xf4)<=360);
     assert(rdss(nodes[11]+0xc4)+60*rdss(nodes[11]+0xf4)<=360);
     assert(rdss(nodes[7]+0xc4)+213*rdss(nodes[7]+0xf4)<306);
     wr32(nodes[7]+0x1e0,2);fp_mobile_ui_before(cpu);
-    assert(fabsf(rdss(nodes[5]+0x210)*rdss(nodes[5]+0xf0)-548)<.001f);
+    assert(fabsf(rdss(nodes[5]+0x210)*rdss(nodes[5]+0xf0)-536)<.001f);
     wr32(nodes[7]+0x1e0,0);fp_mobile_ui_before(cpu);
-    assert(fabsf(rdss(nodes[5]+0x210)*rdss(nodes[5]+0xf0)-338)<.001f);
-    assert(rdss(nodes[15]+0x210)==152&&rdss(nodes[15]+0x214)==40&&rdss(nodes[16]+0x214)==42);
-    assert(fabsf(rdss(nodes[19]+0x37c)-142/.95f)<.001f&&rdss(nodes[19]+0x380)==0&&rd8(nodes[19]+0x384)==0);
+    assert(fabsf(rdss(nodes[5]+0x210)*rdss(nodes[5]+0xf0)-268)<.001f);
+    assert(rdss(nodes[15]+0x210)==150&&rdss(nodes[15]+0x214)==42&&rdss(nodes[16]+0x214)==42);
+    /* The dispatch stub measures 40 units: fit the caption into its 20-unit slot. */
+    assert(fabsf(rdss(nodes[19]+0x37c)-142/.5f)<.001f&&rdss(nodes[19]+0x380)==0&&rd8(nodes[19]+0x384)==1);
     /* Actual TECHTREE has no input quad before focus rebuild. Publish its real viewport, including nonzero parent origin. */
     _Alignas(16) uint64_t list[4]={nodes[5],0,nodes[20],0};
     uint64_t old_list=rd64(GVA(0x142A89088));unsigned old_count=rd32(GVA(0x142A89090));
@@ -293,6 +449,9 @@ static void check_mobile_technology(CPU *cpu){
     cpu->rcx=saved;
 }
 
+static void fixture_rows_frame(CPU *cpu){
+    uint64_t screen=cpu->rcx;fp_mobile_ui_before(cpu);fp_mobile_ui_after(cpu,screen);
+}
 static void check_ui_rows(const CPU *caller,unsigned baseline){
     _Alignas(16) unsigned char storage[13][0x600]={0};
     uint64_t n[13];
@@ -302,7 +461,7 @@ static void check_ui_rows(const CPU *caller,unsigned baseline){
     const unsigned parents[]={0,0,1,0,3,4,5,0,7,8,0,10,11};
     for(unsigned i=0;i<13;++i){
         n[i]=(uintptr_t)storage[i];
-        wr64(n[i],GVA(i==2||i==6||i==9||i==12?0x141DED7D8:i==4?0x141DE0A48:
+        wr64(n[i],GVA(i==0?0x141D7B0B0:i==2||i==6||i==9||i==12?0x141DED7D8:i==4?0x141DE0A48:
             i==8||i==11?0x141DA74C8:0x141D78A60));
         wr64(n[i]+0x1d8,(uintptr_t)names[i]);wr32(n[i]+0x1e4,47000+i);
         wrss(n[i]+0xf0,1);wrss(n[i]+0xf4,1);
@@ -322,39 +481,47 @@ static void check_ui_rows(const CPU *caller,unsigned baseline){
     wr64(n[9]+0x3e8,(uintptr_t)prose);wrss(n[9]+0x3a0,19);wrss(n[9]+0x37c,140);
     wrss(n[12]+0x3a0,23);wrss(n[12]+0x37c,140);
     CPU cpu=*caller;cpu.rcx=n[0];
+    // Q22 readability owns the final tutorial body (36), independently of ui_rows.
     scale=200;
     if(baseline){
-        fp_mobile_ui_before(&cpu);
+        fixture_rows_frame(&cpu);
         assert(rdss(n[2]+0x3a0)==10&&rdss(n[6]+0x3a0)==12&&rdss(n[5]+0x214)==24);
-        assert(rdss(n[9]+0x3a0)==23&&rdss(n[9]+0x214)==40&&rdss(n[9]+0x37c)==140);
+        assert(rdss(n[9]+0x3a0)==36&&rdss(n[9]+0x214)==40&&rdss(n[9]+0x37c)==150);
         assert(rdss(n[12]+0x3a0)==23);
         return;
     }
     fixture_ui_rows("");test_milliseconds+=2000;
-    fp_mobile_ui_before(&cpu);
+    fixture_rows_frame(&cpu);
     assert(rdss(n[2]+0x3a0)==13&&rdss(n[6]+0x3a0)==17&&rdss(n[6]+0x214)==32&&rdss(n[5]+0x214)==41);
-    assert(rdss(n[9]+0x3a0)==32&&rdss(n[9]+0x214)==40&&rdss(n[12]+0x3a0)==23);
+    assert(rdss(n[9]+0x3a0)==36&&rdss(n[9]+0x214)==40&&rdss(n[12]+0x3a0)==23);
     fixture_ui_rows("none");
-    fp_mobile_ui_before(&cpu);
+    fixture_rows_frame(&cpu);
     assert(rdss(n[6]+0x3a0)==17);
     fixture_ui_rows(" 08,99,12x ");test_milliseconds+=2000;
-    fp_mobile_ui_before(&cpu);
+    fixture_rows_frame(&cpu);
     assert(rdss(n[2]+0x3a0)==13&&rdss(n[6]+0x3a0)==17&&rdss(n[6]+0x214)==32&&rdss(n[5]+0x214)==41);
     unsigned relayouts=layout_relayout_calls;
-    fp_mobile_ui_before(&cpu);
+    fixture_rows_frame(&cpu);
     assert(layout_relayout_calls==relayouts);
     fixture_ui_rows("none");test_milliseconds+=2000;
-    fp_mobile_ui_before(&cpu);
+    fixture_rows_frame(&cpu);
     assert(rdss(n[2]+0x3a0)==10&&rdss(n[6]+0x3a0)==12&&rdss(n[5]+0x214)==24);
     assert(rdss(n[6]+0x214)==24&&rdss(n[6]+0x37c)==140&&rd8(n[6]+0x384)==0);
-    assert(rdss(n[9]+0x3a0)==23&&rdss(n[9]+0x214)==40&&rdss(n[9]+0x37c)==140&&rdss(n[12]+0x3a0)==23);
+    assert(rdss(n[9]+0x3a0)==36&&rdss(n[9]+0x214)==40&&rdss(n[9]+0x37c)==150&&rdss(n[12]+0x3a0)==23);
     fixture_ui_rows("all");test_milliseconds+=2000;
-    fp_mobile_ui_before(&cpu);
+    fixture_rows_frame(&cpu);
     assert(rdss(n[2]+0x3a0)==13&&rdss(n[6]+0x3a0)==17);
-    assert(rdss(n[9]+0x3a0)==32&&rdss(n[12]+0x3a0)==23);
+    assert(rdss(n[9]+0x3a0)==36&&rdss(n[12]+0x3a0)==23);
     fixture_ui_rows("");test_milliseconds+=2000;
-    fp_mobile_ui_before(&cpu);
+    fixture_rows_frame(&cpu);
     assert(rdss(n[2]+0x3a0)==13&&rdss(n[6]+0x3a0)==17);
+    // Retain row 13's independent on/off checks underneath the default-on Q22 pass.
+    fixture_ui_fix("800");fixture_rows_frame(&cpu);
+    assert(rdss(n[9]+0x3a0)==32&&rdss(n[9]+0x214)==40);
+    fixture_ui_rows("none");test_milliseconds+=2000;fixture_rows_frame(&cpu);
+    assert(rdss(n[9]+0x3a0)==23&&rdss(n[12]+0x3a0)==23);
+    fixture_ui_rows("");fixture_ui_fix("");fixture_rows_frame(&cpu);
+    assert(rdss(n[9]+0x3a0)==36&&rdss(n[9]+0x37c)==150);
 }
 
 static void check_ui_review_rows(const CPU *caller){
@@ -442,9 +609,255 @@ static void check_ui_review_rows(const CPU *caller){
     fixture_ui_rows("");
 }
 
+/* G5 runs independently of layout recipes: synthetic native HITs and original routes. */
+static void fixture_gesture_mask(const char *value){
+    test_milliseconds+=600;
+#ifdef __ANDROID__
+    extern const char *test_gesture_mask;test_gesture_mask=value;
+#else
+    assert(setenv("debug.fp.gesture",value,1)==0);
+#endif
+}
+static void check_g5(CPU *cpu){
+    enum {SCREEN,PHOTO,FILTER,BAR,HANDLE,BUILD,TABS,PEOPLE,MEDICAL,LIST,BUILDING,TEMP,EMPLOYMENT,EMPLOYEES,COUNT_TEXT,MINUS,PLUS,PASSIVE,ISSUES,IMPORTANT,DANGER,N};
+    _Alignas(16) unsigned char nodes[N][0x500]={0},hits[N][0x50]={0};uint64_t controls[N*2]={0};
+    const char *names[N]={"SCREEN","EXT_PHOTO_MODE_PANEL","VIGNETTE_SLIDER","BAR","DRAG_ELEMENT","EXT_CONSTRUCTION_PANEL","BUILDING_TABS_PANEL","People","Medical","BUILDING_SCROLL_PANE","BUILDING_BUTTON","TEMPERATURE_OVERLAY_BUTTON","EXT_EMPLOYMENT_MANAGEMENT","EMPLOYEES_BUTTONS","TEXT_CITIZENS_COUNT","BUTTON_MINUS","BUTTON_PLUS","HOMELESS_ELEMENT","EXT_SOCIETY_ISSUES_PANEL","IMPORTANT_DANGER_BUTTONS","DANGER_BUTTON"};
+    int parents[N]={-1,SCREEN,PHOTO,FILTER,BAR,SCREEN,BUILD,TABS,TABS,BUILD,LIST,SCREEN,SCREEN,EMPLOYMENT,EMPLOYEES,EMPLOYEES,EMPLOYEES,SCREEN,SCREEN,ISSUES,IMPORTANT};
+    for(unsigned i=0;i<N;++i){uint64_t node=(uintptr_t)nodes[i];controls[i*2]=node;
+        wr64(node,GVA(i==SCREEN?0x141D7B0B0:0x141D78A60));wr64(node+0x1d8,(uintptr_t)names[i]);wr32(node+0x1e0,0x10);wr32(node+0x1e4,8000+i);
+        if(parents[i]>=0)wr64(node+0x230,(uintptr_t)nodes[parents[i]]);
+        wrss(node+0xf0,1);wrss(node+0xf4,1);wrss(node+0x100,100);wrss(node+0x104,30);
+        float x=.1f+i*.04f,y=.3f;
+        for(unsigned v=0;v<4;++v){wrss((uintptr_t)hits[i]+v*16,(x+(v&1?.015f:-.015f))*2-1);wrss((uintptr_t)hits[i]+v*16+4,1-(y+(v&2?.01f:-.01f))*2);}
+        wr32((uintptr_t)hits[i]+0x40,8000+i);wr32((uintptr_t)hits[i]+0x44,0x10);
+    }
+    wrss((uintptr_t)nodes[EMPLOYEES]+0x100,151);wrss((uintptr_t)nodes[EMPLOYEES]+0xc0,800);wrss((uintptr_t)nodes[EMPLOYEES]+0xc4,500);
+    wr64((uintptr_t)nodes[EMPLOYEES]+0x220,(uintptr_t)nodes[COUNT_TEXT]);
+    wrss((uintptr_t)nodes[COUNT_TEXT]+0xc0,52);wrss((uintptr_t)nodes[COUNT_TEXT]+0xc4,9);wrss((uintptr_t)nodes[COUNT_TEXT]+0x100,60);wrss((uintptr_t)nodes[COUNT_TEXT]+0x104,36);
+    wrss((uintptr_t)nodes[MINUS]+0xc0,55);wrss((uintptr_t)nodes[MINUS]+0xd0,-14.5f);wrss((uintptr_t)nodes[MINUS]+0x100,29);
+    wrss((uintptr_t)nodes[PLUS]+0xc0,112);wrss((uintptr_t)nodes[PLUS]+0xd0,-14);wrss((uintptr_t)nodes[PLUS]+0x100,28);
+    wrss((uintptr_t)nodes[PASSIVE]+0xc0,1000);wrss((uintptr_t)nodes[PASSIVE]+0xc4,600);
+    wr64(GVA(0x142A89088),(uintptr_t)controls);wr32(GVA(0x142A89090),N);
+    wr64((uintptr_t)nodes[SCREEN]+0x2f0,(uintptr_t)hits);wr32((uintptr_t)nodes[SCREEN]+0x2f8,N);
+    /* V3: authored text bounds disagree with projected native HITs. */
+    const unsigned projected_ids[]={MINUS,PLUS,DANGER};
+    const float projected[][4]={{.74545f,.43353f,.77455f,.49883f},{.80949f,.43378f,.83757f,.50358f},{.47587f,.70972f,.52290f,.81527f}};
+    for(unsigned i=0;i<3;++i)for(unsigned v=0;v<4;++v){
+        uint64_t hit=(uintptr_t)hits[projected_ids[i]];wrss(hit+v*16,projected[i][v&1?2:0]*2-1);wrss(hit+v*16+4,1-projected[i][v&2?3:1]*2);
+    }
+    fixture_gesture_mask("3f");fp_mobile_camera_before(cpu);
+    assert(frostpunk_mobile_context(.1f+TEMP*.04f,.3f)&(1u<<16));
+    assert(frostpunk_mobile_context(.1f+BUILDING*.04f,.3f)&(1u<<17));
+    assert(frostpunk_mobile_context(.1f+PEOPLE*.04f,.3f)&(1u<<20));
+    assert(frostpunk_mobile_swipe_target(.1f+PEOPLE*.04f,.3f,12));
+    assert(!frostpunk_mobile_swipe_target(.1f+PEOPLE*.04f,.3f,13));
+    assert(frostpunk_mobile_swipe_target(.1f+MEDICAL*.04f,.3f,13));
+    assert(!frostpunk_mobile_swipe_target(.1f+MEDICAL*.04f,.3f,12));
+    assert((frostpunk_mobile_context(1915.f/2424,505.f/1080)&(8192|(1u<<18)))==(8192|(1u<<18)));
+    assert(frostpunk_mobile_swipe_target(1915.f/2424,505.f/1080,1));
+    assert(frostpunk_mobile_swipe_target(1915.f/2424,505.f/1080,-1));
+    assert(frostpunk_mobile_context(.1f+HANDLE*.04f,.3f)&64);
+    assert(frostpunk_mobile_context(.1f+PASSIVE*.04f,.3f)&(1u<<19));
+    assert(frostpunk_mobile_context(1210.f/2424,850.f/1080)&(1u<<19));
+    assert(!(frostpunk_mobile_context(875.f/1280,510.f/720)&(1u<<18)));
+    /* Real row targets, not authored geometry or NONE/MAX centres. */
+    uint64_t target=frostpunk_mobile_swipe_target(1915.f/2424,505.f/1080,-1);
+    uint32_t bits=(uint32_t)(target>>32);float target_x;memcpy(&target_x,&bits,4);assert(fabsf(target_x-.76000f)<.00001f);
+    assert(frostpunk_mobile_context(.5f,.5f)&(1u<<21));
+    /* V3 coal workers/engineers use the same x gap at y780 and y850. */
+    for(unsigned row=0;row<2;++row){float shift=((row?850.f:780.f)-505.f)/1080;
+        for(unsigned i=0;i<2;++i)for(unsigned v=0;v<4;++v){uint64_t hit=(uintptr_t)hits[projected_ids[i]];
+            wrss(hit+v*16+4,1-(projected[i][v&2?3:1]+shift)*2);
+        }
+        fp_mobile_camera_before(cpu);
+        assert((frostpunk_mobile_context(1915.f/2424,(row?850.f:780.f)/1080)&(8192|(1u<<18)))==(8192|(1u<<18)));
+        assert(!(frostpunk_mobile_context(1915.f/2424,505.f/1080)&(1u<<18)));
+    }
+    for(unsigned i=0;i<2;++i)for(unsigned v=0;v<4;++v)wrss((uintptr_t)hits[projected_ids[i]]+v*16+4,1-projected[i][v&2?3:1]*2);
+    wr32((uintptr_t)hits[PLUS]+0x44,0);fp_mobile_camera_before(cpu);
+    assert(!frostpunk_mobile_swipe_target(1915.f/2424,505.f/1080,1));
+    assert(frostpunk_mobile_swipe_target(1915.f/2424,505.f/1080,-1));
+    wr32((uintptr_t)nodes[PHOTO]+0x1e0,2);fp_mobile_camera_before(cpu);
+    assert(!(frostpunk_mobile_context(.1f+HANDLE*.04f,.3f)&64));
+    wr32((uintptr_t)nodes[PHOTO]+0x1e0,0x10);
+    for(unsigned bit=0;bit<6;++bit){
+        char mask[16];snprintf(mask,sizeof(mask),"%x",0x3f^(1u<<bit));fixture_gesture_mask(mask);fp_mobile_camera_before(cpu);
+        assert(!!(frostpunk_mobile_context(.1f+TEMP*.04f,.3f)&(1u<<16))==(bit!=0));
+        assert(!!frostpunk_mobile_swipe_target(.1f+PEOPLE*.04f,.3f,12)==(bit!=1));
+        assert(!!(frostpunk_mobile_context(.5f,.5f)&(1u<<21))==(bit!=2));
+        assert(!!(frostpunk_mobile_context(1915.f/2424,505.f/1080)&(1u<<18))==(bit!=3));
+        assert(!!(frostpunk_mobile_context(.1f+PASSIVE*.04f,.3f)&(1u<<19))==(bit!=4));
+        assert(!!(frostpunk_mobile_context(1210.f/2424,850.f/1080)&(1u<<19))==(bit!=4));
+        assert(!!(frostpunk_mobile_context(.1f+HANDLE*.04f,.3f)&64)==(bit!=5));
+    }
+    fixture_gesture_mask("0");fp_mobile_camera_before(cpu);
+    assert(!(frostpunk_mobile_context(.1f+TEMP*.04f,.3f)&(1u<<16)));
+    assert(!(frostpunk_mobile_context(.1f+PEOPLE*.04f,.3f)&((1u<<17)|(1u<<20))));
+    assert(!frostpunk_mobile_swipe_target(.1f+PEOPLE*.04f,.3f,12));
+    assert(!(frostpunk_mobile_context(1915.f/2424,505.f/1080)&(8192|(1u<<18))));
+    assert(!(frostpunk_mobile_context(.1f+PASSIVE*.04f,.3f)&(1u<<19)));
+    assert(!(frostpunk_mobile_context(.5f,.5f)&(1u<<21)));
+    fixture_gesture_mask("3f");wr64((uintptr_t)nodes[IMPORTANT]+0x1d8,(uintptr_t)"DANGER_BUTTONS");fp_mobile_camera_before(cpu);
+    assert(frostpunk_mobile_context(1210.f/2424,850.f/1080)&(1u<<19));
+    wr64((uintptr_t)nodes[ISSUES]+0x1d8,(uintptr_t)"OTHER_PANEL");fp_mobile_camera_before(cpu);
+    assert(!(frostpunk_mobile_context(1210.f/2424,850.f/1080)&(1u<<19)));
+    wr64((uintptr_t)nodes[ISSUES]+0x1d8,(uintptr_t)"EXT_SOCIETY_ISSUES_PANEL");
+    fixture_gesture_mask("3f");wr32((uintptr_t)hits[DANGER]+0x44,2);fp_mobile_camera_before(cpu);
+    assert(!(frostpunk_mobile_context(1210.f/2424,850.f/1080)&(1u<<19)));
+    wr32((uintptr_t)hits[DANGER]+0x44,0x10);wr32((uintptr_t)nodes[ISSUES]+0x1e0,2);fp_mobile_camera_before(cpu);
+    assert(!(frostpunk_mobile_context(1210.f/2424,850.f/1080)&(1u<<19)));
+    wr64(GVA(0x142A89088),0);wr32(GVA(0x142A89090),0);fixture_gesture_mask("");
+    puts("{\"success\":true,\"g5_native_gesture_routes_and_kill_switch\":true}");
+}
+static void check_construction_late_geometry(CPU *caller){
+    /* V2's actual ancestor transforms and 2424x1080 visible canvas. No new UI
+     * pass between callbacks: these model the post-layout hold/tooltip writes. */
+    static _Alignas(16) unsigned char nodes[9][0x280];
+    const char *names[]={"EXT_CONSTRUCTION_PANEL","hover_anim_element","ANIM",
+        "gradient_buildings_scroll_mask_blend","SCROLLABLE_CONTAINER","BUILDING_SCROLL_PANE",
+        "left_button_clip","right_button_clip","BUILDING_BUTTON"};
+    const unsigned parent[]={0,0,1,2,3,4,2,2,5};
+    for(unsigned i=0;i<9;++i){
+        uint64_t n=(uintptr_t)nodes[i];wr64(n+0x1d8,(uintptr_t)names[i]);
+        wr32(n+0x1e4,49000+i);wrss(n+0xf0,1);wrss(n+0xf4,1);
+        if(i)wr64(n+0x230,(uintptr_t)nodes[parent[i]]);
+    }
+    uint64_t root=(uintptr_t)nodes[0],pane=(uintptr_t)nodes[5],left=(uintptr_t)nodes[6],right=(uintptr_t)nodes[7];
+    wrss(root+0xc0,-312);wrss(root+0xc4,140);
+    wrss((uintptr_t)nodes[1]+0xc4,12);wrss((uintptr_t)nodes[2]+0xc4,-14);
+    wrss((uintptr_t)nodes[3]+0xc0,-22);wrss((uintptr_t)nodes[3]+0xc4,21);
+    wrss((uintptr_t)nodes[4]+0xc0,4);wrss((uintptr_t)nodes[4]+0xc4,-6);
+    wrss((uintptr_t)nodes[4]+0xf0,.85f);wrss((uintptr_t)nodes[4]+0xf4,.85f);
+    wrss(pane+0xc0,404);wrss(pane+0x210,778.823529f);wrss(pane+0x214,135);
+    for(unsigned i=6;i<8;++i){wrss((uintptr_t)nodes[i]+0x100,37);wrss((uintptr_t)nodes[i]+0x210,37);}
+    test_display_aspect=2424.f/1080;
+    defer_construction_size=1;
+    for(unsigned pass=0;pass<4;++pass){
+        wrss(root+0xc0,-312+(pass&1?7:0)); // a later ancestor animation must not move the gutters
+        wrss(pane+0x100,678); // requested width already matches; native actual width is stale
+        for(unsigned i=0;i<3;++i){
+            uint64_t n=i==0?pane:i==1?left:right;
+            float position[4]={i==0?84:i==1?11:1214,i==0?24:59,3,7},incoming[4];
+            memcpy(incoming,position,16);CPU late=*caller;late.rcx=n;late.rdx=(uintptr_t)position;
+            fp_mobile_ui_position(&late,position_original);
+            assert(late.rdx==(uintptr_t)position&&!memcmp(position,incoming,16));
+            assert(rdss(n+0xc4)==incoming[1]&&rdss(n+0xc8)==3&&rdss(n+0xcc)==7);
+        }
+        float px=rdss(root+0xc0)-18+.85f*rdss(pane+0xc0),lx=rdss(root+0xc0)+rdss(left+0xc0),rx=rdss(root+0xc0)+rdss(right+0xc0);
+        assert(fabsf(px+11)<.001f&&fabsf(lx+52)<.001f&&fabsf(rx-655)<.001f);
+        assert(fabsf(rdss(pane+0x100)-778.823529f)<.001f&&fabsf(rdss(pane+0x210)-778.823529f)<.001f);
+        // Also allow the game's 1.06 hold-highlight about Tent's 55-unit pivot.
+        float tent_left=px+.85f*(55-55*1.06f);
+        assert(lx+37<tent_left&&px+.85f*rdss(pane+0x100)<rx);
+    }
+    test_display_aspect=16.f/9.f;
+    defer_construction_size=0;
+}
+
+/* Standalone developer target check, independent of concurrently edited recipes. */
+static void check_q13(CPU *caller){
+    _Alignas(16) unsigned char screen[0x500]={0},button[0x500]={0},hit[0x50]={0};
+    uint64_t controls[2]={(uintptr_t)button,0};CPU cpu=*caller;cpu.rcx=(uintptr_t)screen;
+    wr64((uintptr_t)screen,GVA(0x141D7B0B0));wr64((uintptr_t)button+0x248,(uintptr_t)screen);
+    wr64((uintptr_t)button+0x1d8,(uintptr_t)"INGAME_MENU_BUTTON");wr32((uintptr_t)button+0x1e4,59001);
+    wr64(GVA(0x142A89088),(uintptr_t)controls);wr32(GVA(0x142A89090),1);
+    wr64((uintptr_t)screen+0x2f0,(uintptr_t)hit);wr32((uintptr_t)screen+0x2f8,1);
+    wr32((uintptr_t)hit+0x40,59001);wr32((uintptr_t)hit+0x44,0x10);
+    for(unsigned v=0;v<4;++v){wrss((uintptr_t)hit+v*16,v&1?-.2f:-.6f);wrss((uintptr_t)hit+v*16+4,v&2?.6f:.8f);}
+    scale=100;test_milliseconds+=100;fp_mobile_ui_before(&cpu);
+    assert(frostpunk_mobile_debug_hit(.3f,.15f)&&!frostpunk_mobile_debug_hit(.8f,.8f));
+    assert(!frostpunk_mobile_debug_hit(NAN,.15f)&&!frostpunk_mobile_debug_hit(1.1f,.15f));
+    wr32((uintptr_t)button+0x1e0,2);test_milliseconds+=100;fp_mobile_ui_before(&cpu);
+    assert(!frostpunk_mobile_debug_hit(.3f,.15f));
+    wr32((uintptr_t)button+0x1e0,0);wr32((uintptr_t)hit+0x40,59002);test_milliseconds+=100;fp_mobile_ui_before(&cpu);
+    assert(!frostpunk_mobile_debug_hit(.3f,.15f));
+    puts("{\"success\":true,\"q13_visible_original_menu_hit\":true}");
+}
+#include "mobile_q26_fixture.inc"
 int main(int argc,char **argv){
+    if(argc==2&&!strcmp(argv[1],"--c3")){
+        /* V6 regression: all unset policies must preserve the measured V5 3-frame city path. */
+        assert(fp_c3_load_default_mb(7752904)==0);
+        assert(!fp_c3_load_default_mb(0)&&!fp_c3_load_default_mb(UINT64_C(12)*1024*1024));
+        assert(!fp_c3_load_pressure(0,0,64)&&fp_c3_load_pressure(63,1,64));
+        assert(fp_c3_load_pressure(64,0,64)&&!fp_c3_load_pressure(UINT64_MAX,UINT64_MAX,0));
+        assert(fp_c3_load_pressure(UINT64_MAX-4,10,UINT64_MAX));
+        assert(fp_c3_resident_world_edge(7752904)==0&&!fp_c3_resident_world_edge(0));
+        assert(fp_c3_frame_slots(7752904,UINT32_MAX)==3);
+        assert(fp_c3_frame_slots(0,UINT32_MAX)==3);
+        assert(fp_c3_frame_slots(7752904,0)==3&&fp_c3_frame_slots(7752904,3)==3);
+        assert(fp_c3_frame_slots(7752904,2)==2&&fp_c3_frame_slots(7752904,4)==3);
+        assert(fp_c3_batch_ops(7752904)==0&&!fp_c3_batch_ops(0));
+        assert(fp_c3_frame_slots(7752904,1)==1);
+        assert(fp_c3_map_trim_default(7752904,1)&&!fp_c3_map_trim_default(7752904,0));
+        assert(!fp_c3_map_trim_default(0,1)&&!fp_c3_map_trim_default(UINT64_C(12)*1024*1024,1));
+        assert(fp_c3_distant_level(4,4,5,1)&&!fp_c3_distant_level(3,4,5,1));
+        assert(!fp_c3_distant_level(4,-1,5,1)&&!fp_c3_distant_level(4,4,5,0));
+        assert(!fp_c3_distant_level(5,4,5,1)&&!fp_c3_distant_level(4,4,65,1));
+        assert(!frostpunk_mobile_world_map_active());
+        const uint64_t c3_ram_classes[]={0,UINT64_C(4)*1024*1024,7752904,UINT64_C(8)*1024*1024,UINT64_C(12)*1024*1024};
+        for(unsigned ci=0;ci<sizeof(c3_ram_classes)/sizeof(*c3_ram_classes);++ci){
+            assert(fp_c3_frame_slots(c3_ram_classes[ci],UINT32_MAX)==3);
+            assert(!fp_c3_load_default_mb(c3_ram_classes[ci])&&!fp_c3_batch_ops(c3_ram_classes[ci])&&!fp_c3_resident_world_edge(c3_ram_classes[ci]));
+        }
+        uint32_t c3_world_mips[]={4096,4096,0x35545844u,13};
+        assert(fp_c3_world_skip("buildings/house_col.dds",c3_world_mips,4,128)==5);
+        assert(fp_c3_world_skip("ui/font_atlas.dds",c3_world_mips,0,128)==0);
+        assert(fp_c3_world_skip("environment/font_atlas.dds",c3_world_mips,0,128)==0);
+        c3_world_mips[3]=1;assert(!fp_c3_world_skip("buildings/house_col.dds",c3_world_mips,0,128));
+        assert(FP_C3_SMALL_BUDGET_DEFAULT==0);
+        assert(!fp_c3_use_small_budget(UINT64_C(7752904),FP_C3_SMALL_BUDGET_DEFAULT));
+        assert(fp_c3_use_small_budget(UINT64_C(7752904),1));
+        assert(!fp_c3_use_small_budget(UINT64_C(12)*1024*1024,1));
+        FILE* maps=tmpfile();assert(maps);
+        fputs("1000-2000 rw-p 00000000 00:00 0 [anon:scudo:secondary]\nRss: 128 kB\nPss: 120 kB\nAnonymous: 128 kB\nSwap: 64 kB\nSwapPss: 64 kB\n"
+              "2000-3000 r--p 00000000 00:00 7 /game/textures.dat\nRss: 256 kB\nPss: 256 kB\nAnonymous: 0 kB\n"
+              "3000-4000 rw-p 00000000 00:00 0\nRss: 32 kB\nAnonymous: 32 kB\n"
+              "4000-5000 rw-s 00000000 00:00 8 /dev/mali0\nRss: 64 kB\nAnonymous: 0 kB\n",maps);
+        rewind(maps);fp_mem_snapshot snapshot;fp_mem_parse_smaps(maps,NULL,&snapshot);fclose(maps);
+        assert(snapshot.maps==4&&snapshot.rss_fields==4&&snapshot.kinds[FP_MEM_MALLOC].rss==128&&snapshot.kinds[FP_MEM_MALLOC].swap==64);
+        assert(snapshot.kinds[FP_MEM_ARCHIVE].rss==256&&snapshot.kinds[FP_MEM_ANON].rss==32&&snapshot.kinds[FP_MEM_GPU].rss==64);
+        assert(snapshot.top[0].begin==0x2000&&snapshot.top[1].begin==0x1000&&snapshot.top[2].begin==0x4000&&snapshot.top[3].begin==0x3000);
+        assert(fp_mem_kind("[anon:my.dat]")==FP_MEM_ANON);
+        maps=tmpfile();assert(maps);fputs("a000-b000 rw-p 0 00:00 0\nPss: 64 kB\n",maps);rewind(maps);
+        fp_mem_parse_smaps(maps,NULL,&snapshot);fclose(maps);
+        assert(snapshot.maps==1&&snapshot.rss_fields==0&&!snapshot.top[0].has_rss&&snapshot.top[0].bytes.pss==64&&snapshot.top[0].bytes.rss==0);
+        maps=tmpfile();assert(maps);
+        for(unsigned i=0;i<40;++i)fprintf(maps,"%x-%x rw-p 0 00:00 0\nRss: %u kB\n",(i+1)*4096,(i+2)*4096,i+1);
+        rewind(maps);fp_mem_parse_smaps(maps,NULL,&snapshot);fclose(maps);
+        assert(snapshot.maps==40&&snapshot.rss_fields==40&&snapshot.top[0].bytes.rss==40&&snapshot.top[FP_MEM_TOP-1].bytes.rss==17);
+        uint32_t h[4]={4096,2048,0x36545341u,13};
+        assert(fp_c3_default_world_edge(0)==0);
+        assert(fp_c3_default_world_edge(UINT64_C(8)*1024*1024)==256);
+        assert(fp_c3_default_world_edge(UINT64_C(8)*1024*1024+1)==0);
+        assert(fp_c3_world_skip("graphics/environment/terrain/ground.dds",h,0,256)==4);
+        assert(fp_c3_world_skip("GRAPHICS\\BUILDINGS\\roof.DDS|srgb",h,0,512)==3);
+        assert(fp_c3_world_skip("world/ground.dds",h,0,0)==0);
+        assert(fp_c3_world_skip("ui/world.dds",h,0,256)==0);
+        assert(fp_c3_world_skip("environment/fonts/glyph.dds",h,0,256)==0);
+        assert(fp_c3_world_skip("environment/terrain/frostland.hm.dds",h,0,256)==0);
+        assert(fp_c3_world_skip("environment/terrain/frostland.density.dds",h,0,256)==0);
+        assert(fp_c3_world_skip("environment/terrain/frostland.materiallayer.dds",h,0,256)==0);
+        assert(fp_c3_world_skip("world/ground.dds",h,5,256)==5);
+        h[3]=1;assert(fp_c3_world_skip("world/ground.dds",h,0,256)==0);
+        h[3]=17;assert(fp_c3_world_skip("world/ground.dds",h,0,256)==0);
+        h[3]=2;assert(fp_c3_world_skip("world/ground.dds",h,0,256)==1);
+        h[2]=111;assert(fp_c3_world_skip("world/ground.dds",h,0,256)==0);
+        puts("{\"success\":true,\"c3_world_budget_ram_class_paths_mips_and_kill_switch\":true}");return 0;
+    }
     unsigned baseline=argc==2&&!strcmp(argv[1],"--baseline");
-    if(argc!=1&&!baseline)return 2;
+    unsigned g2=argc==2&&!strcmp(argv[1],"--g2");
+    unsigned captions=argc==2&&!strcmp(argv[1],"--construction-captions");
+    unsigned g5=argc==2&&!strcmp(argv[1],"--g5");
+    unsigned g1=argc==2&&!strcmp(argv[1],"--g1");
+    unsigned g5r3=argc==2&&!strcmp(argv[1],"--g5-r3");
+    unsigned g4=argc==2&&!strcmp(argv[1],"--g4");
+    unsigned q13=argc==2&&!strcmp(argv[1],"--q13");
+    unsigned q26=argc==2&&!strcmp(argv[1],"--q26");
+    if(argc!=1&&!baseline&&!g2&&!g5&&!g5r3&&!g4&&!q13&&!q26&&!g1&&!captions&&strcmp(argv[1],"--tablet-hud"))return 2;
+    /* V2: default runtime-atlas resizing erased native text in every UI family. */
+    assert(FP_RDVK_RUNTIME_ATLAS_DEFAULT==0u);
+    assert(FP_RDVK_UI_TEXTURE_LIMIT_DEFAULT==2048u);
     if(baseline)fixture_ui_rows("none");
     assert(!frostpunk_dxvk_scene_active());
     unsigned char *image=calloc(1,0x4539000);assert(image);g_image_delta=(intptr_t)image-UINT64_C(0x140000000);
@@ -454,6 +867,15 @@ int main(int argc,char **argv){
     CPU cpu={.rcx=(uintptr_t)system,.rsp=(uintptr_t)stack+sizeof(stack)-32};
     wr64((uintptr_t)system+0xa0,(uintptr_t)controller);wrss((uintptr_t)controller+0x30,100);wrss((uintptr_t)controller+0x2c,1);
     fp_mobile_camera_before(&cpu);assert(frostpunk_dxvk_scene_active());
+    if(argc==2&&!strcmp(argv[1],"--tablet-hud")){check_tablet_hud(&cpu);free(image);puts("{\"success\":true,\"tablet_hud\":true}");return 0;}
+    if(g5r3){scale=100;fp_mobile_ui_scale();check_g5(&cpu);free(image);return 0;}
+    if(g2){scale=200;fp_mobile_ui_scale();check_g2_readability(&cpu,0);free(image);return 0;}
+    if(captions){scale=200;fp_mobile_ui_scale();check_construction_caption_replay(&cpu);free(image);return 0;}
+    if(q13){check_q13(&cpu);free(image);return 0;}
+    if(q26){check_q26(&cpu);free(image);return 0;}
+    if(g1){check_g1_round2(&cpu);check_g1_round3(&cpu);check_g1_round4(&cpu);check_g1_round5(&cpu);check_g1_round7(&cpu);free(image);puts("{\"success\":true,\"g1\":true}");return 0;}
+    if(g5){check_g1_round2(&cpu);check_g1_round3(&cpu);check_g1_round4(&cpu);check_g1_round5(&cpu);check_g1_round7(&cpu);scale=100;fp_mobile_ui_scale();check_g5(&cpu);check_g2_readability(&cpu,0);free(image);return 0;}
+    if(g4){scale=200;fp_mobile_ui_scale();check_construction_late_geometry(&cpu);free(image);puts("{\"success\":true,\"g4_late_construction_geometry\":true}");return 0;}
     fp_mobile_ui_scale();assert(fabsf(rdss(GVA(0x142980e60))-1280/1.5f)<.001f);
     scale=200;fp_mobile_ui_scale();assert(rdss(GVA(0x142980e60))==640&&rdss(GVA(0x142980e64))==360);
     scale=100;fp_mobile_ui_scale();assert(rdss(GVA(0x142980e60))==1280&&rdss(GVA(0x142980e64))==720);
@@ -475,6 +897,11 @@ int main(int argc,char **argv){
     wr64((uintptr_t)frame+0x220,0);scale=150;fp_mobile_ui_before(&cpu);assert(position_calls==1);
     wr64((uintptr_t)frame+0x220,(uintptr_t)effect);fp_mobile_ui_before(&cpu);assert(position_calls==2);
     scale=100;fp_mobile_ui_before(&cpu);assert(position_calls==3);
+    check_g1_round2(&cpu);
+    check_g1_round3(&cpu);
+    check_g1_round4(&cpu);
+    check_g1_round5(&cpu);
+    check_g1_round7(&cpu);
     _Alignas(16) unsigned char mask[0x400]={0};CPU rendering=cpu;rendering.rcx=(uintptr_t)mask;
     wr64((uintptr_t)mask+0x1d8,(uintptr_t)"SFX_TXT_MASK");wr8((uintptr_t)mask+0x385,1);wrss((uintptr_t)mask+0x378,75);
     scale=200;fp_mobile_ui_scale();expected_projection=atanf(tanf(75*(3.141592654f/360))/2)*(360/3.141592654f);
@@ -506,6 +933,7 @@ int main(int argc,char **argv){
     check_mobile_bottom_family(&cpu);
     check_population_inputs(&cpu);
     check_mobile_technology(&cpu);check_mobile_scouts(&cpu);check_mobile_diary(&cpu);check_mobile_selection_close(&cpu);check_mobile_phone_panels(&cpu);check_phone_hud_cover(&cpu);
+    check_mobile_selection_rows(&cpu);
     check_mobile_bottom(&cpu);
     check_mobile_newsflash(&cpu);
     _Alignas(16) unsigned char bar[0x280]={0},group[0x280]={0},first_button[0x280]={0},last_button[0x280]={0};
@@ -528,13 +956,44 @@ int main(int argc,char **argv){
     wr64((uintptr_t)scroll+0x240,(uintptr_t)left);wr64((uintptr_t)left+0x240,(uintptr_t)right);
     uint64_t widgets[]={(uintptr_t)scroll,(uintptr_t)left,(uintptr_t)right};
     const char *names[]={"BUILDING_SCROLL_PANE","left_button_clip","right_button_clip"};
-    for(unsigned i=0;i<3;++i){wr64(widgets[i]+0x230,(uintptr_t)construction);wr64(widgets[i]+0x1d8,(uintptr_t)names[i]);}
+    for(unsigned i=0;i<3;++i){wr64(widgets[i]+0x230,(uintptr_t)construction);wr64(widgets[i]+0x1d8,(uintptr_t)names[i]);
+        wrss(widgets[i]+0xf0,1);wrss(widgets[i]+0xf4,1);
+        if(i){wrss(widgets[i]+0x100,37);wrss(widgets[i]+0x210,37);}
+    }
     fp_mobile_ui_before(&cpu);
+    // Q12 reserves 32-unit margins, 37-unit arrows and four-unit gaps on this 16:9 canvas.
+    assert(rdss((uintptr_t)scroll+0xc0)==73&&rdss((uintptr_t)scroll+0x210)==494);
+    assert(rdss((uintptr_t)left+0xc0)==32&&rdss((uintptr_t)right+0xc0)==571);
+    float scroll_position[4]={84,24,7,9};animation.rcx=(uintptr_t)scroll;animation.rdx=(uintptr_t)scroll_position;
+    // A hold/tooltip's late callback must not undo the already applied gutters.
+    for(unsigned pass=0;pass<3;++pass){
+        scroll_position[0]=pass==0?84:pass==1?73:404;
+        float incoming[4];memcpy(incoming,scroll_position,16);
+        wrss((uintptr_t)scroll+0x100,678); // cached requested width is correct, actual width was reset
+        wr32((uintptr_t)scroll+0x138,3);
+        fp_mobile_ui_position(&animation,position_original);
+        assert(rdss((uintptr_t)scroll+0xc0)==73&&rdss((uintptr_t)scroll+0x100)==494&&rdss((uintptr_t)scroll+0x210)==494);
+        assert(rdss((uintptr_t)scroll+0xc4)==24&&rdss((uintptr_t)scroll+0xc8)==7&&rdss((uintptr_t)scroll+0xcc)==9);
+        assert(rd32((uintptr_t)scroll+0x138)==3&&animation.rdx==(uintptr_t)scroll_position&&!memcmp(incoming,scroll_position,16));
+        wr32((uintptr_t)scroll+0x138,0);
+        for(unsigned i=1;i<3;++i){
+            float position[4]={pass?rdss(widgets[i]+0xc0):i==1?11:1214,59,4,2};
+            CPU late=animation;late.rcx=widgets[i];late.rdx=(uintptr_t)position;
+            fp_mobile_ui_position(&late,position_original);
+            assert(rdss(widgets[i]+0xc0)==(i==1?32:571)&&rdss(widgets[i]+0xc4)==59);
+            assert(rdss(widgets[i]+0xc8)==4&&rdss(widgets[i]+0xcc)==2&&late.rdx==(uintptr_t)position);
+        }
+    }
+    fixture_ui_fix("8");fp_mobile_ui_before(&cpu);
     assert(rdss((uintptr_t)scroll+0xc0)==404&&rdss((uintptr_t)scroll+0x210)==678);
     assert(rdss((uintptr_t)left+0xc0)==331&&rdss((uintptr_t)right+0xc0)==894);
-    float scroll_position[4]={84,24,0,0};animation.rcx=(uintptr_t)scroll;animation.rdx=(uintptr_t)scroll_position;
-    fp_mobile_ui_position(&animation,position_original);assert(rdss((uintptr_t)scroll+0xc0)==404);
+    scroll_position[0]=84;fp_mobile_ui_position(&animation,position_original);assert(rdss((uintptr_t)scroll+0xc0)==404);
+    fixture_ui_fix("");fp_mobile_ui_before(&cpu);
+    assert(rdss((uintptr_t)scroll+0xc0)==73&&rdss((uintptr_t)scroll+0x100)==494);
+    check_construction_late_geometry(&cpu);
     scale=100;fp_mobile_ui_before(&cpu);assert(rdss((uintptr_t)scroll+0xc0)==84&&rdss((uintptr_t)scroll+0x210)==1318);
+    assert(rdss((uintptr_t)left+0xc0)==11&&rdss((uintptr_t)right+0xc0)==1214);
+    fp_mobile_ui_before(&cpu);assert(rdss((uintptr_t)scroll+0xc0)==84&&rdss((uintptr_t)scroll+0x210)==1318);
     _Alignas(16) unsigned char tabs[0x280]={0};
     wr64((uintptr_t)right+0x240,(uintptr_t)tabs);wr64((uintptr_t)tabs+0x230,(uintptr_t)construction);
     wr64((uintptr_t)tabs+0x1d8,(uintptr_t)"BUILDING_TABS_PANEL");wrss((uintptr_t)tabs+0x210,975);
@@ -582,7 +1041,8 @@ int main(int argc,char **argv){
     CPU law_camera_cpu=cpu;law_camera_cpu.rcx=(uintptr_t)lawcamera;
     fp_mobile_law_camera(&law_camera_cpu,created_original);
     assert(rdss((uintptr_t)lawcamera+0x260)==318&&rdss((uintptr_t)lawcamera+0x264)==152);
-    assert(fabsf(rdss((uintptr_t)lawcamera+0x270)-106.8f)<.001f&&rdss((uintptr_t)lawcamera+0x274)==232);
+    // Q14 centers a selected law in the 136.8 x 304 left-column viewport.
+    assert(fabsf(rdss((uintptr_t)lawcamera+0x270)-68.4f)<.001f&&rdss((uintptr_t)lawcamera+0x274)==152);
     assert(rdss((uintptr_t)lawcamera+0x280)==636&&rdss((uintptr_t)lawcamera+0x284)==304);
     scale=100;fp_mobile_ui_before(&cpu);
     assert(rdss((uintptr_t)lawroot+0x210)==1280&&rdss((uintptr_t)lawroot+0x214)==720);
@@ -680,9 +1140,9 @@ int main(int argc,char **argv){
     wrss((uintptr_t)selected_header+0x100,331);wr32((uintptr_t)selected_header+0x13c,6);
     wr64((uintptr_t)selected_tabs+0x230,(uintptr_t)selected_body);wrss((uintptr_t)selected_tabs+0xc4,230);
     wrss((uintptr_t)selected_tabs+0x104,250);wrss((uintptr_t)selected_tabs+0xf0,1);wrss((uintptr_t)selected_tabs+0xf4,1);
-    fp_mobile_ui_before(&cpu);
+    unsigned selected_relayout_before=layout_relayout_calls;fp_mobile_ui_before(&cpu);
     assert(rdss((uintptr_t)selected_tabs+0xc0)==0&&rdss((uintptr_t)selected_tabs+0xc4)==230); /* Native flow owns positions; tested separately with real original bodies. */
-    assert(rdss((uintptr_t)selected_body+0x280)==342&&rd8((uintptr_t)selected_body+0x2a9)==1&&layout_relayout_calls==1);
+    assert(rdss((uintptr_t)selected_body+0x280)==342&&rd8((uintptr_t)selected_body+0x2a9)==1&&layout_relayout_calls==selected_relayout_before+1);
     assert((rd32((uintptr_t)selected_header+0x1e0)&4)&&!rd32((uintptr_t)selected_header+0x13c));
     float compact_height=241+68/(616.f/684.f);
     assert(rdss((uintptr_t)resource_bar+0x210)==684&&fabsf(rdss((uintptr_t)resource_bar+0x214)-compact_height)<.001f);
@@ -694,10 +1154,10 @@ int main(int argc,char **argv){
     assert(fabsf(compact_top+241*compact_scale-284)<.001f&&compact_top+compact_height*compact_scale<=352.001f);
     fp_mobile_ui_position(&animation,position_original);
     assert(fabsf(rdss((uintptr_t)resource_bar+0xc4)-compact_top)<.001f);
-    fp_mobile_ui_before(&cpu);assert(layout_relayout_calls==1);
+    fp_mobile_ui_before(&cpu);assert(layout_relayout_calls==selected_relayout_before+1);
     scale=100;fp_mobile_ui_before(&cpu);
     assert(rdss((uintptr_t)selected_tabs+0xc0)==0&&rdss((uintptr_t)selected_tabs+0xc4)==230);
-    assert(!(rd32((uintptr_t)selected_header+0x1e0)&4)&&rd32((uintptr_t)selected_header+0x13c)==6&&rdss((uintptr_t)selected_body+0x280)==0&&layout_relayout_calls==2);
+    assert(!(rd32((uintptr_t)selected_header+0x1e0)&4)&&rd32((uintptr_t)selected_header+0x13c)==6&&rdss((uintptr_t)selected_body+0x280)==0&&layout_relayout_calls==selected_relayout_before+2);
     assert(rdss((uintptr_t)resource_bar+0x210)==342&&rdss((uintptr_t)resource_bar+0x214)==596);
     assert(rdss((uintptr_t)selected_background+0x210)==360&&rdss((uintptr_t)selected_background+0x214)==538);
     scale=200;fp_mobile_ui_before(&cpu);
@@ -723,6 +1183,7 @@ int main(int argc,char **argv){
         else assert(s==1&&fabsf(x)<.01f&&fabsf(y)<.01f&&rdss((uintptr_t)technology+0x210)==rdss(GVA(0x142980e60)));
         fp_mobile_ui_before(&cpu);assert(fabsf(rdss((uintptr_t)technology+0xf0)-s)<.0001f);
     }
+    fixture_ui_fix("10000"); /* Legacy placement remains testable independently of Q23. */
     _Alignas(16) unsigned char event[0x280]={0},event_mask[0x400]={0};
     wr64((uintptr_t)frame+0x220,(uintptr_t)event);wr64((uintptr_t)event+0x220,(uintptr_t)event_mask);
     wr64((uintptr_t)event+0x1d8,(uintptr_t)"EXT_DILEMMA_SMALL_PANEL");
@@ -731,6 +1192,7 @@ int main(int argc,char **argv){
     assert(fabsf(rdss((uintptr_t)event_mask+0xc0)+170.4f)<.01f&&rdss((uintptr_t)event_mask+0xc4)==-173);
     scale=100;fp_mobile_ui_before(&cpu);
     assert(fabsf(rdss((uintptr_t)event_mask+0xc0)-149.6f)<.01f&&rdss((uintptr_t)event_mask+0xc4)==7);
+    fixture_ui_fix("");
     cpu.rcx=(uintptr_t)system;
     _Alignas(16) unsigned char main_menu[0x280]={0},ink[0x280]={0},ink_mask[0x280]={0},menu_items[0x280]={0};
     wr64((uintptr_t)frame+0x220,(uintptr_t)main_menu);wr64((uintptr_t)main_menu+0x1d8,(uintptr_t)"EXT_MAIN_MENU_PANEL");
@@ -844,6 +1306,17 @@ int main(int argc,char **argv){
     wr32((uintptr_t)hit+0x40,600);wr32((uintptr_t)hit+0x44,0x300211);
     cpu.rcx=(uintptr_t)screen;fp_mobile_ui_before(&cpu);cpu.rcx=(uintptr_t)system;
     assert((frostpunk_mobile_context(.3f,.15f)&2)&&!(frostpunk_mobile_context(.3f,.15f)&8));
+    // Developer hold must target the live, visible original menu HIT, not any UI
+    // rectangle. Its identity and visibility are independent of layout kill bits.
+    uint64_t saved_menu_name=rd64((uintptr_t)clockbutton+0x1d8);
+    uint32_t saved_menu_flags=rd32((uintptr_t)clockbutton+0x1e0);
+    wr64((uintptr_t)clockbutton+0x1d8,(uintptr_t)"INGAME_MENU_BUTTON");wr32((uintptr_t)hit+0x40,rd32((uintptr_t)clockbutton+0x1e4));
+    test_milliseconds+=100;cpu.rcx=(uintptr_t)screen;fp_mobile_ui_before(&cpu);
+    float menu_x=0,menu_y=0;for(unsigned v=0;v<4;++v){menu_x+=(rdss((uintptr_t)hit+v*16)+1)*.125f;menu_y+=(1-rdss((uintptr_t)hit+v*16+4))*.125f;}
+    assert(frostpunk_mobile_debug_hit(menu_x,menu_y)&&!frostpunk_mobile_debug_hit(NAN,menu_y)&&!frostpunk_mobile_debug_hit(1.1f,menu_y));
+    wr32((uintptr_t)clockbutton+0x1e0,2);test_milliseconds+=100;fp_mobile_ui_before(&cpu);assert(!frostpunk_mobile_debug_hit(menu_x,menu_y));
+    wr32((uintptr_t)clockbutton+0x1e0,saved_menu_flags);wr64((uintptr_t)clockbutton+0x1d8,saved_menu_name);wr32((uintptr_t)hit+0x40,600);
+    test_milliseconds+=100;fp_mobile_ui_before(&cpu);assert(!frostpunk_mobile_debug_hit(menu_x,menu_y));cpu.rcx=(uintptr_t)system;
     _Alignas(16) unsigned char panel_manager[0x900]={0},panel_vtable[0x180]={0};
     wr64((uintptr_t)panel_manager,(uintptr_t)panel_vtable);
     wr64((uintptr_t)panel_vtable+0x170,GVA(0x1419ed000));
@@ -874,11 +1347,29 @@ int main(int argc,char **argv){
     wr64((uintptr_t)clockbutton+0x1d8,(uintptr_t)"SOCIOTECHTREE");
     for(unsigned i=0;i<10;++i)assert(frostpunk_mobile_submit(0,.01f,0,0,.01f));
     fp_mobile_camera_before(&cpu);assert(pan_calls==1&&turn_calls==1&&fabsf(pan_distance-14)<.001f&&fabsf(turn_angle+5.729578f)<.001f);
+    float no_generator_x=rdss((uintptr_t)controller+0x30),no_generator_w=rdss((uintptr_t)controller+0x2c);
     frostpunk_mobile_submit(1,0,0,0,0);fp_mobile_camera_before(&cpu);
     fp_mobile_camera_before(&cpu);assert(pan_calls==1&&turn_calls==1);
-    assert(!frostpunk_mobile_submit(0,0,0,logf(2),0));fp_mobile_camera_before(&cpu);assert(rdss((uintptr_t)controller+0x30)==100);
-    frostpunk_mobile_submit(1,0,0,0,0);fp_mobile_camera_before(&cpu);assert(rdss((uintptr_t)controller+0x30)==100&&rdss((uintptr_t)controller+0x2c)==1);
+    assert(!frostpunk_mobile_submit(0,0,0,logf(2),0));fp_mobile_camera_before(&cpu);assert(rdss((uintptr_t)controller+0x30)==no_generator_x);
+    frostpunk_mobile_submit(1,0,0,0,0);fp_mobile_camera_before(&cpu);assert(rdss((uintptr_t)controller+0x30)==no_generator_x&&rdss((uintptr_t)controller+0x2c)==no_generator_w);
     frostpunk_mobile_submit(0,1,1,1,1);frostpunk_mobile_submit(2,0,0,0,0);fp_mobile_camera_before(&cpu);assert(pan_calls==1&&turn_calls==1);
+    /* Generator focus uses the live entity, configured yaw and native half-second move. */
+    _Alignas(16) unsigned char focus_world[0x2210]={0},focus_entity[0x150]={0},focus_config[0x68]={0},focus_levels[3][0x50]={0};
+    _Alignas(16) uint64_t focus_links[6]={0},focus_handle=(uintptr_t)focus_entity;
+    wr64(GVA(0x143fe8b08),(uintptr_t)focus_world);wr64((uintptr_t)focus_world+0x2208,(uintptr_t)&focus_handle);
+    wrss((uintptr_t)focus_entity+0x140,451);wrss((uintptr_t)focus_entity+0x148,-73);
+    wr64((uintptr_t)system+0xb8,(uintptr_t)focus_config);wr64((uintptr_t)focus_config+0x58,(uintptr_t)focus_links);
+    wr32((uintptr_t)focus_config+0x60,3);wr32((uintptr_t)focus_config+0x24,1);wrss((uintptr_t)focus_config+0x1c,-135);
+    for(unsigned i=0;i<3;++i){focus_links[2*i]=(uintptr_t)focus_levels[i];wrss((uintptr_t)focus_levels[i]+0x1c,50+50*i);wrss((uintptr_t)focus_levels[i]+0x24,45);wrss((uintptr_t)focus_levels[i]+0x44,7);}
+    for(unsigned level=0;level<3;++level){
+        wr32((uintptr_t)system+0x1f4,level);float before=rdss((uintptr_t)controller+0x30);
+        frostpunk_mobile_submit(1,0,0,0,0);fp_mobile_camera_before(&cpu);
+        assert(focus_calls==level+1&&focus_heading==-135&&focus_destination[0]==451&&focus_destination[1]==7&&focus_destination[2]==-73);
+        assert(focus_distance==50+50*(level>1?1:level)&&rdss((uintptr_t)controller+0x30)==before);
+        assert(rd32((uintptr_t)system+0x1f4)==(level>1?1:level));
+    }
+    assert(focus_zoom_calls==1);
+    wr64(GVA(0x143fe8b08),0);wr64((uintptr_t)system+0xb8,0);wr32((uintptr_t)system+0x1f4,0);
     _Alignas(16) unsigned char placement[0x21e0]={0},entity[0x200]={0};uint64_t entry=(uintptr_t)entity;
     wr64(GVA(0x143ff63e8),(uintptr_t)placement);wr64((uintptr_t)placement,GVA(0x142014120));
     wr64((uintptr_t)placement+0x2060,(uintptr_t)&entry);wr32((uintptr_t)placement+0x2068,1);
@@ -1066,6 +1557,7 @@ int main(int argc,char **argv){
     switch_active=0;
     check_ui_rows(&cpu,baseline);
     if(!baseline)check_ui_review_rows(&cpu);
+    check_g2_readability(&cpu,baseline);
     fp_mobile_camera_destroy();assert(!frostpunk_dxvk_scene_active());
-    free(image);printf("{\"success\":true,\"ui_scale\":true,\"ui_root_resize\":true,\"ui_partial_canvas_restore\":true,\"ui_scale_live_tree_only\":true,\"paint_mask_projection\":true,\"fixed_dialog_fit\":true,\"construction_widgets\":true,\"law_tree_viewport_and_content\":true,\"settings_header\":true,\"small_event_layout\":true,\"input_during_loading_blocked\":true,\"ui_context_while_camera_suspended\":true,\"right_drag_scroll_pane\":true,\"native_time_selection\":true,\"time_hit_rectangles\":true,\"building_rotation_both_directions\":true,\"analog_accumulation\":true,\"reset_position_rotation_zoom\":true,\"cancel_and_camera_lock\":true,\"invalid_inputs\":true,\"phone_table_rows_and_restore\":true,\"phone_parent_measure_invalidation\":true,\"phone_scrollbar_geometry_cache\":true,\"technology_detail_viewport_reflow\":true,\"building_blur_guest_return\":true,\"ui_rows_runtime_gate\":%s}\n",baseline?"false":"true");
+    free(image);printf("{\"success\":true,\"ui_scale\":true,\"ui_root_resize\":true,\"ui_partial_canvas_restore\":true,\"ui_scale_live_tree_only\":true,\"paint_mask_projection\":true,\"fixed_dialog_fit\":true,\"construction_widgets\":true,\"law_tree_viewport_and_content\":true,\"settings_header\":true,\"small_event_layout\":true,\"input_during_loading_blocked\":true,\"ui_context_while_camera_suspended\":true,\"right_drag_scroll_pane\":true,\"native_time_selection\":true,\"time_hit_rectangles\":true,\"building_rotation_both_directions\":true,\"analog_accumulation\":true,\"generator_focus_native_smooth_and_zoom_cap\":true,\"missing_generator_focus_noop\":true,\"cancel_and_camera_lock\":true,\"invalid_inputs\":true,\"phone_table_rows_and_restore\":true,\"phone_parent_measure_invalidation\":true,\"phone_scrollbar_geometry_cache\":true,\"technology_detail_viewport_reflow\":true,\"building_blur_guest_return\":true,\"ui_rows_runtime_gate\":%s}\n",baseline?"false":"true");
 }

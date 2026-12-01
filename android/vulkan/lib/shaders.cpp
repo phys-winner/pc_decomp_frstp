@@ -155,7 +155,7 @@ uint32_t create_shader(Kind kind, const uint8_t* bytecode, size_t size, Shader**
         mi.codeSize = size_t(entry.spirv_words) * 4;
         mi.pCode = code;
         vk_check(vk.vkCreateShaderModule(gpu.device, &mi, nullptr, &s->module), "vkCreateShaderModule");
-        if (gpu.caps.qualcomm_shader_interfaces) {
+        if (gpu.caps.qualcomm_shader_interfaces || gpu.caps.compat) {
             if (kind == Kind::PixelShader) {
                 if (scratch.empty()) s->fragment_spirv.assign(code, code + entry.spirv_words);
                 else s->fragment_spirv = std::move(scratch);

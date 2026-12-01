@@ -63,7 +63,7 @@ def main():
     config = json.loads((ROOT / "port.json").read_text())
     sdk = Path(config["android_sdk"])
     ndk = sdk / "ndk" / config["android_ndk_version"]
-    cmake = sdk / "cmake/3.22.1/bin/cmake.exe"
+    cmake = sdk / "cmake/4.1.2/bin/cmake.exe"
     ninja = cmake.parent / "ninja.exe"
     glslc = ndk / "shader-tools/windows-x86_64/glslc.exe"
     spirv_val = ndk / "shader-tools/windows-x86_64/spirv-val.exe"
@@ -87,7 +87,7 @@ def main():
     (generated / "bc3_sample.spv.h").write_text("#include <stdint.h>\nstatic const uint32_t bc3_sample_spv[]={\n" +
         ",".join(f"0x{word:08x}u" for word in words) + "\n};\n", encoding="ascii")
     build = out / "native"
-    configure = [cmake, "-S", ROOT / "android/gpu", "-B", build, "-G", "Ninja",
+    configure = [cmake, "--fresh", "-S", ROOT / "android/gpu", "-B", build, "-G", "Ninja",
                  "-DCMAKE_MAKE_PROGRAM=" + str(ninja),
                  "-DCMAKE_TOOLCHAIN_FILE=" + str(ndk / "build/cmake/android.toolchain.cmake"),
                  "-DANDROID_ABI=arm64-v8a", "-DANDROID_PLATFORM=android-30", "-DANDROID_STL=c++_shared",

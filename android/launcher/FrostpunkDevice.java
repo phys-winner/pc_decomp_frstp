@@ -87,7 +87,11 @@ final class FrostpunkDevice {
         if (problem != null) return new Renderers.Status(mode, false, false, text(context, problem));
         if (nativeMode(mode)) {
             Set<String> missing = new LinkedHashSet<>();
-            for (String token : NATIVE_REQUIRES) if (!yes(report, driver, token)) missing.add(token);
+            // A stock driver may use classic passes/SPIR-V 1.3; the actual backend chooses the profile.
+            boolean compat = "stock".equals(driver) && yes(report, driver, "nativeCompat");
+            if (!compat) for (String token : NATIVE_REQUIRES) if (!yes(report, driver, token)) missing.add(token);
+            if ("stock".equals(driver) && !compat && Renderers.apiVersion(report.getOrDefault(driver + ".api", "")) < Renderers.apiVersion("1.3"))
+                missing.add("nativeCompat");
             if (!missing.isEmpty())
                 return new Renderers.Status(mode, false, false, text(context, "features", String.join(", ", missing)));
         }

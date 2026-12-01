@@ -14,7 +14,7 @@ def main():
     inputs=FAST/'runtime-inputs.json';data=json.loads(inputs.read_text())
     hooks={'0859':['L_000141250610','L_00014124C7B0'],'0813':['L_000140EC6200','L_000140EC7240'],
            '0808':['L_000140E74B30'],
-           '0803':['L_000140E26E40','L_000140E26F30','L_000140E26F90'],'0823':['L_000140F99F00','L_000140F9D240'],
+           '0803':['L_000140E26E40','L_000140E26F30','L_000140E26F90'],'0823':['L_000140F99F00','L_000140F9D240','L_000140F9B260'],
            '0958':['L_000141A04EB0'],'0957':['L_0001419EF190'],'0807':[],
            '0793':['L_000140D8DB10','L_000140D8E470'],
            '0961':['L_000141A5EE10','L_000141A62E90'],'0901':['L_000141596CD0']}
@@ -37,7 +37,7 @@ def main():
             source.write_text(text.replace(before,before.replace('0x3FA00000u','0x3F800000u')),encoding='utf-8',newline='\n')
             subprocess.run([str(CLANG),*FLAGS,'-c',str(source),'-o',str(target)],check=True)
         else:
-            subprocess.run([str(BIN/'llvm-objcopy.exe'),*[f'--redefine-sym={n}=fp_original_{n}' for n in names],str(original),str(target)],check=True)
+            subprocess.run([str(BIN/'llvm-objcopy.exe'),*[f'--redefine-sym={n}={"fp_cpu_original_" if n=="L_000140F9B260" else "fp_original_"}{n}' for n in names],str(original),str(target)],check=True)
         previous=f'build/arm64/eh-overlay-objects/{original.name}'
         replacement=target.relative_to(ROOT).as_posix()
         assert previous in data['objects'] or replacement in data['objects']
@@ -64,6 +64,7 @@ void fp_original_L_000140EC7240(CPU*);
 void fp_original_L_000140E74B30(CPU*);
 void fp_original_L_000140F99F00(CPU*);
 void fp_original_L_000140F9D240(CPU*);
+void fp_cpu_original_L_000140F9B260(CPU*);
 void fp_original_L_000141A04EB0(CPU*);
 void fp_original_L_0001419EF190(CPU*);
 void fp_original_L_000141A5EE10(CPU*);
@@ -77,7 +78,7 @@ void L_0001419EF190(CPU* c){fp_mobile_panels_created(c,fp_original_L_0001419EF19
 void L_000141250610(CPU* c){fp_mobile_camera_before(c);fp_original_L_000141250610(c);}
 void L_00014124C7B0(CPU* c){fp_mobile_camera_destroy();fp_original_L_00014124C7B0(c);}
 void L_000140EC6200(CPU* c){fp_mobile_ui_scale();fp_original_L_000140EC6200(c);}
-void L_000140EC7240(CPU* c){fp_temperature_ui_before(c);fp_mobile_ui_before(c);fp_original_L_000140EC7240(c);fp_mobile_text_process(c);}
+void L_000140EC7240(CPU* c){uint64_t screen=c->rcx;fp_temperature_ui_before(c);fp_mobile_ui_before(c);fp_original_L_000140EC7240(c);fp_mobile_ui_after(c,screen);fp_mobile_text_process(c);}
 
 void L_000140E74B30(CPU* c){
     uint64_t game=c->rcx,epoch=win64_window_ui_begin();uint32_t frame=rd32(game+0x444);
@@ -85,8 +86,9 @@ void L_000140E74B30(CPU* c){
     /* Loading/synchronization returns skip native UI input handling and its frame increment. */
     if(rd32(game+0x444)!=frame)win64_window_ui_end(epoch);
 }
-void L_000140F99F00(CPU* c){fp_mobile_ui_position(c,fp_original_L_000140F99F00);}
+void L_000140F99F00(CPU* c){if(!fp_temperature_ui_position(c,fp_original_L_000140F99F00))fp_mobile_ui_position(c,fp_original_L_000140F99F00);}
 void L_000140F9D240(CPU* c){fp_mobile_ui_template(c,fp_original_L_000140F9D240);}
+void L_000140F9B260(CPU* c){fp_temperature_ui_gather(c,fp_cpu_original_L_000140F9B260);}
 ''')
     relative=source.relative_to(ROOT).as_posix()
     config=json.loads((ROOT/'port.json').read_text())

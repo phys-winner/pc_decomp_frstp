@@ -6,6 +6,7 @@ installs, launches and stops this task's explicit diagnostic package.
 """
 import argparse
 from datetime import datetime, timezone
+import os
 import hashlib
 import json
 from pathlib import Path
@@ -83,10 +84,10 @@ def main():
     config = json.loads((ROOT / "port.json").read_text())
     sdk = Path(config["android_sdk"])
     ndk = sdk / "ndk" / config["android_ndk_version"]
-    cmake = sdk / "cmake/3.22.1/bin/cmake.exe"
-    build_tools = sdk / "build-tools/36.1.0"
-    platform = sdk / "platforms/android-36/android.jar"
-    java = Path("C:/Program Files/Android/Android Studio/jbr/bin")
+    cmake = sdk / "cmake/4.1.2/bin/cmake.exe"
+    build_tools = sdk / "build-tools/37.0.0"
+    platform = sdk / "platforms/android-37.2/android.jar"
+    java = Path(os.environ.get("JAVA_HOME") or r"c:\Portable\jdk-24.0.1") / "bin"
     OUT.mkdir(parents=True, exist_ok=True)
     runtime = ROOT / "build/gpu-runtime/runtime"
     gpu_receipt = json.loads((ROOT / "research/gpu-runtime.json").read_text())
@@ -133,7 +134,7 @@ def main():
     dex = OUT / "dex"
     classes.mkdir(exist_ok=True)
     dex.mkdir(exist_ok=True)
-    checked([java / "javac.exe", "--release", "8", "-encoding", "UTF-8", "-classpath", platform, "-d", classes, SOURCE / "MainActivity.java", SOURCE / "TouchControls.java", SOURCE / "PortSupport.java", SOURCE / "PortProfile.java"])
+    checked([java / "javac.exe", "--release", "8", "-encoding", "UTF-8", "-classpath", platform, "-d", classes, SOURCE / "MainActivity.java", SOURCE / "TouchControls.java", SOURCE / "TextInputDialog.java", SOURCE / "DebugCommands.java", SOURCE / "PortSupport.java", SOURCE / "PortProfile.java"])
     checked([java / "java.exe", "-cp", build_tools / "lib/d8.jar", "com.android.tools.r8.D8", "--min-api", "30", "--lib", platform, "--output", dex, *sorted(classes.rglob("*.class"))])
     assets = OUT / "assets"
     (assets / "turnip").mkdir(parents=True, exist_ok=True)

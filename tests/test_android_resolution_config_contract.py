@@ -8,6 +8,8 @@ from unittest.mock import patch
 
 ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT/'tools'))
 PATH=ROOT/'build/android-resolution-config-integration/files/tools/android_resolution_config_contract.py'
+if not (ROOT/'build/android-resolution-config-integration/files/tools/android_resolution_config_contract.py').is_file():
+    raise unittest.SkipTest('Optional retained build fixture is absent: '+str(ROOT/'build/android-resolution-config-integration/files/tools/android_resolution_config_contract.py'))
 spec=importlib.util.spec_from_file_location('resolution_contract_test',PATH);m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
 
 

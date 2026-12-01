@@ -17,8 +17,23 @@ void fp_dispatch_main(CPU *c,uint64_t target,void (*linked)(CPU*)){
 }
 #include "render_defaults_production.inc"
 static unsigned option_creates,option_destroys;
+static unsigned warning_shown,warning_missing,warning_calls;
+static uint64_t warning_slot;
+static const uint16_t warning_text[]={0x0422,0xd83d,0xde00,0};
+#include "port_tessellation.inc"
+int frostpunk_android_tessellation_warning(const uint16_t *const *texts,const uint32_t *lengths){
+ for(unsigned i=0;i<4;++i)assert(texts[i]==warning_text&&lengths[i]==3);
+ ++warning_shown;return 1;
+}
 void dispatch(CPU *c,uint64_t target){
- if(target==UINT64_C(0x140E538C0)){wr64(c->rcx,(uintptr_t)strdup((const char*)(uintptr_t)c->rdx));++option_creates;}
+ if(target==UINT64_C(0x140E84CD0)){
+  const char *keys[]={"UI/Android/Tessellation","UI/Android/TessellationWarning","UI/Android/TessellationConfirm","UI/Android/TessellationCancel"};
+  assert(c->rcx==1234&&c->r8==GVA(0x142980530)&&!c->r9&&warning_calls<4);
+  assert(rd64(c->rsp+0x28)==1&&rd64(c->rsp+0x30)==1);
+  assert(!strcmp((const char*)(uintptr_t)c->rdx,keys[warning_calls++]));
+  warning_slot=warning_missing?0:(uintptr_t)warning_text;c->rax=(uintptr_t)&warning_slot;
+ }
+ else if(target==UINT64_C(0x140E538C0)){wr64(c->rcx,(uintptr_t)strdup((const char*)(uintptr_t)c->rdx));++option_creates;}
  else if(target==UINT64_C(0x140E52950)){free((void*)(uintptr_t)rd64(c->rcx));wr64(c->rcx,0);++option_destroys;}
  else if(target==UINT64_C(0x141A14E20)){
   uint32_t count=rd32(c->rcx+0x30);assert(count<rd32(c->rcx+0x34));uint64_t at=rd64(c->rcx+0x28)+(uint64_t)count*16;
@@ -80,7 +95,12 @@ int main(void){
  assert(rdss((uintptr_t)renderer+0xf4)==1.0f&&rdss((uintptr_t)renderer+0xf8)==.25f);
  check_frame_options(&cpu);
  check_output_labels(&cpu);
- char folder[]="/data/local/tmp/fp-settings-XXXXXX";assert(mkdtemp(folder));
+#ifdef __ANDROID__
+ char folder[]="/data/local/tmp/fp-settings-XXXXXX";
+#else
+ char folder[]="/tmp/fp-settings-XXXXXX";
+#endif
+ assert(mkdtemp(folder));
  fp_port_settings_load(folder);
  assert(fp_port_setting_get(FP_SETTING_BUILDING_MODELS)==0&&geometry_level==5);
  assert(fp_port_setting_get(FP_SETTING_MODEL_DETAIL)==5);
@@ -98,7 +118,7 @@ int main(void){
  fp_port_setting_set(FP_SETTING_SWITCH_UI,0);assert(frostpunk_switch_ui()==1);
  fp_port_settings_load(folder);assert(!fp_port_setting_get(FP_SETTING_SWITCH_UI)&&!frostpunk_switch_ui());
  assert(fp_port_setting_get(FP_SETTING_OUTPUT_SCALE)==50&&frostpunk_dxvk_mobile_effects()==1);
- assert(fp_port_setting_get(FP_SETTING_TOUCH_OFFSET)==64&&frostpunk_dxvk_upscaler()==0);
+ assert(frostpunk_dxvk_upscaler()==0);
  uint32_t rates[]={60,90,120};fp_port_frame_rates_configure(rates,3);
  assert(fp_port_setting_get(FP_SETTING_FRAME_LIMIT)==0&&frostpunk_android_frame_limit()==120);
  fp_port_setting_set(FP_SETTING_FRAME_LIMIT,45);fp_port_setting_set(FP_SETTING_FRAME_LIMIT,75);
@@ -117,8 +137,6 @@ int main(void){
  fp_port_setting_set(FP_SETTING_FRAME_LIMIT,0);assert(frostpunk_android_frame_limit()==120);
  fp_port_setting_set(FP_SETTING_OUTPUT_SCALE,20);fp_port_setting_set(FP_SETTING_OUTPUT_SCALE,19);
  assert(fp_port_setting_get(FP_SETTING_OUTPUT_SCALE)==20);
- fp_port_setting_set(FP_SETTING_TOUCH_OFFSET,128);fp_port_setting_set(FP_SETTING_TOUCH_OFFSET,129);
- assert(fp_port_setting_get(FP_SETTING_TOUCH_OFFSET)==128);
  fp_port_setting_set(FP_SETTING_UPSCALER,2);fp_port_setting_set(FP_SETTING_UPSCALER,3);assert(frostpunk_dxvk_upscaler()==2);
  fp_port_settings_load(folder);assert(frostpunk_dxvk_upscaler()==2);
  frostpunk_dxvk_upscaler_failed(7);assert(frostpunk_dxvk_upscaler()==1);
@@ -130,13 +148,16 @@ int main(void){
  assert(frostpunk_dxvk_mobile_effects()==1&&!frostpunk_dxvk_object_highlight());
  fp_port_setting_set(FP_SETTING_OBJECT_HIGHLIGHT,1);fp_port_setting_set(FP_SETTING_MOBILE_EFFECTS,0);
  assert(!frostpunk_dxvk_mobile_effects()&&frostpunk_dxvk_object_highlight()==1&&geometry_level==5);
- fp_port_setting_set(FP_SETTING_DEBUG_MENU,1);assert(debug_calls==1&&fp_port_setting_get(FP_SETTING_DEBUG_MENU)==0);
- fp_port_setting_set(FP_SETTING_DEBUG_MENU,0);assert(debug_calls==1);
+ fp_port_setting_set(FP_SETTING_DEBUG_MENU,1);assert(!debug_calls&&fp_port_setting_get(FP_SETTING_DEBUG_MENU)==1);
+ fp_port_settings_load(folder);assert(fp_port_setting_get(FP_SETTING_DEBUG_MENU)==1);
+ fp_port_setting_set(FP_SETTING_DEBUG_MENU,0);assert(!debug_calls&&!fp_port_setting_get(FP_SETTING_DEBUG_MENU));
  fp_port_settings_load(folder);assert(fp_port_setting_get(FP_SETTING_UI_SCALE)==200);
- char path[256];snprintf(path,sizeof(path),"%s/port-settings.txt",folder);FILE*f=fopen(path,"w");assert(f);fputs("ui_scale=101\nobject_highlight=9\ndebug_menu=1\n",f);assert(!fclose(f));
+ char path[256];snprintf(path,sizeof(path),"%s/port-settings.txt",folder);FILE*f=fopen(path,"w");assert(f);fputs("touch_offset=128\nui_scale=101\nobject_highlight=9\ndebug_menu=1\n",f);assert(!fclose(f));
  fp_port_settings_load(folder);assert(fp_port_setting_get(FP_SETTING_UI_SCALE)==200&&frostpunk_dxvk_object_highlight()==1);
- assert(fp_port_setting_get(FP_SETTING_DEBUG_MENU)==0&&debug_calls==1);
+ assert(fp_port_setting_get(FP_SETTING_DEBUG_MENU)==1&&!debug_calls);
  fp_port_setting_set(FP_SETTING_UI_SCALE,200);fp_port_setting_set(FP_SETTING_SWITCH_UI,1);
+ f=fopen(path,"r");assert(f);char persisted[1024]={0};assert(fread(persisted,1,sizeof(persisted)-1,f)>0);assert(!fclose(f));
+ assert(!strstr(persisted,"touch_offset")&&strstr(persisted,"ui_scale=200"));
  setenv("FROSTPUNK_PORT_DATA","0",1);setenv("FROSTPUNK_SWITCH_DATA","0",1);
  fp_port_settings_load(folder);assert(fp_port_setting_get(FP_SETTING_UI_SCALE)==100&&!fp_port_setting_get(FP_SETTING_SWITCH_UI)&&!frostpunk_switch_ui());
  fp_port_setting_set(FP_SETTING_UI_SCALE,200);fp_port_setting_set(FP_SETTING_SWITCH_UI,1);
@@ -163,6 +184,33 @@ int main(void){
  assert(fp_port_setting_get(FP_SETTING_BUILDING_MODELS)==4);
  fp_port_setting_set(FP_SETTING_BUILDING_MODELS,3);
  fp_port_settings_load(folder);assert(fp_port_setting_get(FP_SETTING_BUILDING_MODELS)==3&&geometry_level==2);
+ /* Driver defaults, validation, confirmation/cancellation, and persistence. */
+ assert(!unlink(path));
+ setenv("FROSTPUNK_VULKAN_DRIVER","panvk",1);fp_port_settings_load(folder);
+ assert(!fp_port_setting_get(FP_SETTING_TESSELLATION));
+ fp_port_setting_set(FP_SETTING_TESSELLATION,1);
+ assert(fp_port_tessellation_pending()&&!fp_port_setting_get(FP_SETTING_TESSELLATION)&&access(path,F_OK));
+ _Alignas(16) unsigned char image[0x4000]={0};
+ g_image_delta=(int64_t)(uintptr_t)image-INT64_C(0x142980000);
+ wr64(GVA(0x142983988),1234);CPU before=cpu;
+ fp_port_tessellation_warning(&cpu);assert(warning_shown==1&&warning_calls==4&&!memcmp(&cpu,&before,sizeof(cpu)));
+ frostpunk_tessellation_answer(0);assert(!fp_port_tessellation_pending()&&!fp_port_setting_get(FP_SETTING_TESSELLATION));
+ fp_port_setting_set(FP_SETTING_TESSELLATION,1);warning_missing=1;warning_calls=0;
+ fp_port_tessellation_warning(&cpu);assert(!fp_port_tessellation_pending()&&!fp_port_setting_get(FP_SETTING_TESSELLATION)&&warning_shown==1);
+ warning_missing=0;warning_calls=0;
+ fp_port_setting_set(FP_SETTING_TESSELLATION,1);fp_port_tessellation_warning(&cpu);frostpunk_tessellation_answer(1);
+ assert(fp_port_setting_get(FP_SETTING_TESSELLATION)&&!fp_port_tessellation_pending());
+ fp_port_settings_load(folder);assert(fp_port_setting_get(FP_SETTING_TESSELLATION));
+ fp_port_setting_set(FP_SETTING_TESSELLATION,2);assert(fp_port_setting_get(FP_SETTING_TESSELLATION));
+ fp_port_setting_set(FP_SETTING_TESSELLATION,0);fp_port_settings_load(folder);assert(!fp_port_setting_get(FP_SETTING_TESSELLATION));
+ frostpunk_tessellation_answer(1);assert(!fp_port_setting_get(FP_SETTING_TESSELLATION));
+ fp_port_setting_set(FP_SETTING_TESSELLATION,1);fp_port_setting_set(FP_SETTING_TESSELLATION,0);
+ frostpunk_tessellation_answer(1);assert(!fp_port_setting_get(FP_SETTING_TESSELLATION));
+ assert(!unlink(path));setenv("FROSTPUNK_VULKAN_DRIVER","turnip",1);fp_port_settings_load(folder);
+ assert(!fp_port_setting_get(FP_SETTING_TESSELLATION));
+ setenv("FROSTPUNK_VULKAN_DRIVER","system",1);fp_port_settings_load(folder);assert(fp_port_setting_get(FP_SETTING_TESSELLATION));
+ unsetenv("FROSTPUNK_VULKAN_DRIVER");fp_port_settings_load(folder);assert(fp_port_setting_get(FP_SETTING_TESSELLATION));
+ fp_port_setting_set(FP_SETTING_TESSELLATION,0);
  assert(!unlink(path)&&!rmdir(folder));
- puts("{\"success\":true,\"model_and_building_defaults_lowest\":true,\"render_default_100\":true,\"output_default_50\":true,\"phone_and_tablet_default_200\":true,\"saved_ui_150_preserved_at_output_50\":true,\"ui_scale_range_step_10\":true,\"highlight_independent\":true,\"debug_action\":true,\"persistence\":true,\"invalid_settings\":true}");
+ puts("{\"success\":true,\"model_and_building_defaults_lowest\":true,\"render_default_100\":true,\"output_default_50\":true,\"phone_and_tablet_default_200\":true,\"saved_ui_150_preserved_at_output_50\":true,\"ui_scale_range_step_10\":true,\"highlight_independent\":true,\"debug_action\":true,\"persistence\":true,\"invalid_settings\":true,\"tessellation_defaults_confirmation_cancel_persistence\":true,\"localized_warning_abi_cpu_preserved\":true}");
 }

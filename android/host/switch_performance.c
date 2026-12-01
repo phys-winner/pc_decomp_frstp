@@ -1,6 +1,8 @@
 #include "switch_performance.h"
 #include "cpu64.h"
 #include "port_settings.h"
+#include "world_texture_budget.h"
+#include "../vulkan/load_memory_policy.h"
 #include <errno.h>
 #include <math.h>
 #include <stdio.h>
@@ -94,7 +96,7 @@ static void texture_budget_note(const uint32_t header[4],uint32_t original,uint3
     errno=saved;
 }
 
-uint32_t fp_switch_texture_skip(const char *path,const uint32_t header[4],uint32_t original){
+static uint32_t legacy_texture_skip(const char *path,const uint32_t header[4],uint32_t original){
     // shortcut: Resident mip chains change on texture reload; use the engine refresh transaction for instant switching.
     uint32_t result;
     if(!header)return original;
@@ -146,6 +148,49 @@ uint32_t fp_switch_texture_skip(const char *path,const uint32_t header[4],uint32
     result=mips<=skip||skip<=original?original:skip;
     texture_budget_note(header,original,result,1);
     return result;
+}
+
+uint32_t fp_switch_texture_skip(const char *path,const uint32_t header[4],uint32_t original){
+    int saved_errno=errno;
+    uint32_t legacy=legacy_texture_skip(path,header,original);
+#ifdef __ANDROID__
+    extern int frostpunk_rdvk_active(void) __attribute__((weak));
+    if(!frostpunk_rdvk_active||!frostpunk_rdvk_active()){errno=saved_errno;return legacy;}
+    static atomic_uint cached=0,resident_cached=0;
+    unsigned encoded=atomic_load_explicit(&cached,memory_order_acquire);
+    if(!encoded){
+        unsigned long long kib=0;char line[128],text[PROP_VALUE_MAX]={0};
+        FILE *f=fopen("/proc/meminfo","re");
+        if(f){while(fgets(line,sizeof(line),f))if(sscanf(line,"MemTotal: %llu",&kib)==1)break;fclose(f);}
+        unsigned edge=fp_c3_default_world_edge(kib);
+        unsigned resident=fp_c3_resident_world_edge(kib);
+        if(__system_property_get("debug.fp.rdvk_image_edge",text)>0){
+            char *end=0;unsigned long n=strtoul(text,&end,10);
+            if(end&&!*end&&(n==0||(n>=64&&n<=4096)))resident=(unsigned)n;
+        }
+        if(__system_property_get("debug.fp.world_texture_edge",text)>0){
+            char *end=0;unsigned long n=strtoul(text,&end,10);
+            if(end&&!*end&&(n==0||(n>=64&&n<=4096)))edge=(unsigned)n;
+        }
+        encoded=edge+1;atomic_store_explicit(&resident_cached,resident+1,memory_order_relaxed);
+        atomic_store_explicit(&cached,encoded,memory_order_release);
+        fprintf(stderr,"FP_WORLD_TEXTURE_POLICY ram_kib=%llu edge=%u resident_edge=%u native=1\n",kib,edge,resident);
+    }
+    uint32_t result=fp_c3_world_skip(path,header,legacy,encoded-1);
+    unsigned resident=atomic_load_explicit(&resident_cached,memory_order_acquire);
+    if(resident)result=fp_c3_world_skip(path,header,result,resident-1);
+    if(result>legacy){
+        static atomic_uint notices=0;
+        unsigned n=atomic_fetch_add_explicit(&notices,1,memory_order_relaxed)+1;
+        if(n<=16||!(n&(n-1))) {
+            fprintf(stderr,"FP_WORLD_TEXTURE_CAP n=%u path=%s size=%ux%u skip=%u->%u edge=%u resident_edge=%u\n",n,path,header[0],header[1],legacy,result,encoded-1,resident?resident-1:0);
+            fflush(stderr);
+        }
+    }
+    errno=saved_errno;return result;
+#else
+    errno=saved_errno;return legacy;
+#endif
 }
 
 static void cap_float(uint64_t config,unsigned offset,float maximum){

@@ -1,6 +1,11 @@
 #include "mobile_controls.h"
+#include "../vulkan/load_memory_policy.h"
 #include "port_settings.h"
 #include "text_input.h"
+#include "debug_commands.h"
+extern void fp_debug_tick(CPU*,uint64_t,int) __attribute__((weak));
+extern void fp_debug_reset(void) __attribute__((weak));
+extern unsigned frostpunk_debug_state(void) __attribute__((weak));
 #include "win64.h"
 #include <pthread.h>
 #include <time.h>
@@ -37,6 +42,8 @@ static unsigned reset_pending, camera_available, building_available;
  * painter, and no building could be selected afterwards. */
 static unsigned painter_clear_pending;
 static unsigned street_tool_pending;
+/* Discrete action 11, independent of the two-finger gesture's fractional turn accumulator. */
+static unsigned rotate_requests;
 static _Atomic unsigned touch_construction;
 /* Construction aim past the camera limits (2026-11-22).  The touch tools aim at the screen centre, and
  * the city camera's target stops at FrostpunkCameraBoundsBase (camera_bounds_clamp), so the strip
@@ -68,11 +75,16 @@ static float building_gesture;
 static _Atomic unsigned debug_requested;
 static unsigned pause_menu_visible;
 static uint64_t debug_ready_since;
+static touch_rect debug_menu_bounds={1,1,0,0,0};
 static touch_rect rectangles[512];
 static unsigned rectangle_count;
 static struct {uint32_t id;touch_rect bounds,hit[2];float x[2],y[2];unsigned enabled,swipe_enabled;} setting_targets[128];
 static struct {uint32_t id;touch_rect bounds;float x,y;unsigned enabled;} slider_targets[64];
 static unsigned slider_target_count;
+/* g5 gesture flags occupy context bits 16..21 (the retired offset field). */
+static unsigned gesture_fixes=0x3f;
+static unsigned gesture_context(float x,float y);
+static uint64_t gesture_tab_target(float x,float y,int direction);
 static uint64_t law_photo_tap_target(float x,float y);
 static unsigned setting_target_count;
 static _Atomic unsigned switch_menu;
@@ -85,6 +97,7 @@ static int switch_button_index(const char *name);
  * (1 building, 2 street, 3 pipe street, 4 demolition, 5 street demolition). */
 static uint64_t construction_close_target;
 static unsigned construction_open,painter_kind;
+static _Atomic unsigned general_fixes_enabled=0x1fu;
 static float construction_menu_aim=.5f;
 /* Loading-screen tips: FrostpunkUIHintControl (vtable 141EE06E0) is a persistent root of the loading
  * UIScreen; each loading instantiates HINT/TEXT_DESCRIPTION under its HINTS_PARENT (1413B8B00).  The
@@ -98,7 +111,7 @@ static touch_rect time_rectangle;
 static unsigned time_rectangle_valid,time_state_valid,current_speed;
 static int pending_speed=-1;
 static _Atomic uint64_t saved_controller;
-static float initial_position[4],initial_target[4],initial_rotation[4],initial_distance;
+static float initial_heading;
 static _Atomic unsigned applied_scale;
 static struct { uint64_t root; uint32_t id; } scaled_roots[512];
 static unsigned scaled_count;
@@ -119,6 +132,7 @@ static void snapshot_ui(void);
 /* Touch activity (JNI queries of the touch layer), for the UI snapshot rate. */
 static _Atomic uint64_t touch_activity_ns;
 static uint64_t monotonic_ns(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return (uint64_t)t.tv_sec*1000000000u+(uint64_t)t.tv_nsec;}
+#include "mobile_ui_fix.inc"
 static void touch_activity(void){atomic_store_explicit(&touch_activity_ns,monotonic_ns(),memory_order_relaxed);}
 static void parent_transform(uint64_t node,float *x,float *y,float *sx,float *sy);
 static unsigned map_gate_next_opens(void);
@@ -211,12 +225,18 @@ void fp_mobile_panels_created(CPU *cpu,void (*original)(CPU*)) {
     fprintf(stderr,"FP_PANEL_MANAGER object=%llx vtable=%llx enabled=%u\n",(unsigned long long)object,(unsigned long long)(rd64(object)-g_image_delta),rd8(object+0x3f1));
 }
 void fp_mobile_debug_menu_request(void){atomic_store(&debug_requested,1);}
+__attribute__((visibility("default"))) int frostpunk_mobile_debug_hit(float x,float y){
+    if(!isfinite(x)||!isfinite(y))return 0;
+    pthread_mutex_lock(&input_mutex);touch_rect r=debug_menu_bounds;
+    int hit=x>=r.left&&x<=r.right&&y>=r.top&&y<=r.bottom;
+    pthread_mutex_unlock(&input_mutex);return hit;
+}
 
 __attribute__((visibility("default"))) int frostpunk_dxvk_scene_active(void){return atomic_load(&saved_controller)!=0;}
 
 __attribute__((visibility("default"))) int frostpunk_mobile_submit(unsigned action,float dx,float dy,float zoom,float angle) {
     touch_activity();
-    if(action>10 || !isfinite(dx)||!isfinite(dy)||!isfinite(zoom)||!isfinite(angle)
+    if(action>11 || !isfinite(dx)||!isfinite(dy)||!isfinite(zoom)||!isfinite(angle)
        ||fabsf(dx)>4||fabsf(dy)>4||fabsf(zoom)>4||fabsf(angle)>3.141593f)return 0;
     /* Triggers and the farthest city level use the original, bounded wheel command; pinches send a
      * continuous zoom (action 7). */
@@ -228,6 +248,7 @@ __attribute__((visibility("default"))) int frostpunk_mobile_submit(unsigned acti
         atomic_store(&touch_construction,(unsigned)dx);return 1;
     }
     if(action==9&&((dx!=2&&dx!=4)||dy||angle))return 0;
+    if(action==11&&(dx||dy||zoom||angle))return 0;
     pthread_mutex_lock(&input_mutex);
     if(action==5){
         if(!frostpunk_switch_ui()||!atomic_load(&switch_available)){pthread_mutex_unlock(&input_mutex);return 0;}
@@ -248,12 +269,14 @@ __attribute__((visibility("default"))) int frostpunk_mobile_submit(unsigned acti
     }
     else if(action==10){if(dx||dy||angle){pthread_mutex_unlock(&input_mutex);return 0;}zoom_settle_pending=1;}
     else if(action==9)street_tool_pending=(unsigned)dx;
+    else if(action==11)rotate_requests++;
     else for(unsigned i=0;i<4;++i){float value=(float[]){dx,dy,zoom,angle}[i];pending[i]=fmaxf(-4,fminf(4,pending[i]+value));}
     pthread_mutex_unlock(&input_mutex);return 1;
 }
 
 __attribute__((visibility("default"))) unsigned frostpunk_mobile_context(float x,float y) {
     touch_activity();
+    if(frostpunk_debug_state&&(frostpunk_debug_state()&4u))return 2048;
     if(!isfinite(x)||!isfinite(y)||x<0||x>1||y<0||y>1)return 0;
     // IsLoadingScreenActive: world UI exists before the loading screen has finished.
     if(!applied_scale||__atomic_load_n((uint8_t*)(uintptr_t)GVA(0x142982F8D),__ATOMIC_ACQUIRE))return 2048;
@@ -270,10 +293,12 @@ __attribute__((visibility("default"))) unsigned frostpunk_mobile_context(float x
     for(unsigned i=0;i<slider_target_count;++i){touch_rect r=slider_targets[i].bounds;
         if(slider_targets[i].enabled&&x>=r.left&&x<=r.right&&y>=r.top&&y<=r.bottom)result|=64|UI;
     }
+    result|=gesture_context(x,y);
     if(frostpunk_switch_ui())result|=1u<<24;
     if(atomic_load(&switch_menu))result|=(1u<<25)|UI;
     if(atomic_load(&switch_available))result|=1u<<26;
     if(camera_available&&construction_open)result|=1u<<28;
+    if(construction_open&&!painter_kind&&(atomic_load(&general_fixes_enabled)&8u)&&applied_scale>100)result|=1u<<22;
     if(camera_available)result|=(painter_kind&7u)<<29;
     /* The next zoom-out notch enters the world map.  Not tied to camera_available: that is false while a
      * level transition animates, and the following notch arrived exactly then (2->3->4 in one pinch);
@@ -281,18 +306,20 @@ __attribute__((visibility("default"))) unsigned frostpunk_mobile_context(float x
     if(map_gate_next_opens())result|=1u<<27;
     if(zoom_limit_out)result|=128;   /* a pinch pushes out past the farthest city level */
     pthread_mutex_unlock(&input_mutex);
-    return result|(fp_port_setting_get(FP_SETTING_TOUCH_OFFSET)<<16);
+    return result;
 }
 
 static uint64_t touch_point(float x,float y){
     uint32_t a,b;memcpy(&a,&x,4);memcpy(&b,&y,4);return ((uint64_t)a<<32)|b;
 }
+#include "mobile_phone_tap.inc"
 
 __attribute__((visibility("default"))) uint64_t frostpunk_mobile_swipe_target(float x,float y,int direction) {
     touch_activity();
-    if(!isfinite(x)||!isfinite(y)||x<0||x>1||y<0||y>1||direction<-1||direction>11)return 0;
+    if(!isfinite(x)||!isfinite(y)||x<0||x>1||y<0||y>1||direction<-1||direction>13)return 0;
     uint64_t result=0;float nearest=INFINITY;
     pthread_mutex_lock(&input_mutex);
+    if(direction>=12){result=gesture_tab_target(x,y,direction);pthread_mutex_unlock(&input_mutex);return result;}
     if(direction>=8){
         result=direction==11&&camera_available?construction_close_target:0;
         pthread_mutex_unlock(&input_mutex);return result;
@@ -398,6 +425,7 @@ static unsigned hud_bottom_panel(uint64_t node){
     const char *name=(const char*)(uintptr_t)rd64(node+0x1d8);
     uint64_t parent=rd64(node+0x230);
     const char *parent_name=parent?(const char*)(uintptr_t)rd64(parent+0x1d8):NULL;
+
     return name&&!strcmp(name,"Bottom_Panel")&&parent_name
         &&(!strcmp(parent_name,"BOTTOM")||!strcmp(parent_name,"BOTTOM_static"))
         &&fabsf(rdss(node+0x214)-208)<.01f;
@@ -550,6 +578,7 @@ void fp_mobile_show_feedback(CPU *cpu,void (*original)(CPU*)){
     cpu->rip=pop64(cpu);
 }
 #include "mobile_selection_background.inc"
+static float phone_b_table_source(CPU *cpu,uint64_t table,float minimum);
 #include "mobile_phone_panels.inc"
 
 typedef struct {uint64_t node;uint32_t id,flags,mode;} technology_saved;
@@ -576,6 +605,18 @@ static void technology_restore(CPU *cpu,uint64_t node){
         wr32(node+0x370,saved->mode);
         break;
     }
+}
+
+/* Synthetic hits must follow native shown state, including faded-out animation parents. */
+static unsigned technology_scroll_shown(uint64_t node){
+    uint64_t panel=law_photo_ancestor(node,"EXT_TECHNOLOGY_PANEL");
+    /* UIElement::IsShown (140EF3D30); +0x370 is a drag mode, not panel visibility. */
+    if(!panel||!(rd8(panel+0x270)&1)||!ui_shown_chain(node))return 0;
+    for(unsigned depth=0;node&&depth<40;++depth,node=rd64(node+0x230)){
+        float alpha=rdss(node+0x12c);
+        if(!isfinite(alpha)||!(alpha>0))return 0;
+    }
+    return node==0;
 }
 
 static unsigned technology_tab_index(uint64_t tab){
@@ -618,6 +659,7 @@ static void technology_focus(CPU *cpu,uint64_t button,float width,float height){
     for(unsigned n=0;n<count;++n){uint64_t entry=entries+128*n;
         if(memcmp(saved->key,(void*)(uintptr_t)entry,16))continue;
         float w=(width-92-fminf(210,width*.33f))/.55f,h=(height-136)/.55f;
+        if(phone_ui_fix(PHONE_FIX_TECH)){w=(width-116-fminf(256,width*.4f))/.72f;h=(height-158)/.72f;}
         // The map record has a 16-byte key before the value returned by 141A5BA30.
         float position[4]={fmaxf(0,rdss(entry+48)-w*.5f),fmaxf(0,rdss(entry+52)-h*.5f),0,0};
         // Replace the PC controller's pending animation; an instant ScrollTo leaves that animation running.
@@ -652,9 +694,11 @@ static float mobile_text_ink(uint64_t text){
 
 #define FP_UI_ROW_01 1
 static unsigned ui_row_applied(uint64_t node,unsigned row);
+#include "mobile_phone_law_fixes.inc"
 
 static void technology_contents(CPU *cpu,uint64_t node,unsigned depth,unsigned *budget,float width,float height){
     if(!node||depth>32||!*budget)return;
+    phone_fix_restore(cpu,node);
     --*budget;
     const char *name=law_photo_name(node);
     uint64_t parent=rd64(node+0x230);const char *parent_name=parent?law_photo_name(parent):NULL;
@@ -668,7 +712,9 @@ static void technology_contents(CPU *cpu,uint64_t node,unsigned depth,unsigned *
         if(!strcmp(name,"ornaments")&&parent_name&&!strcmp(parent_name,"top")&&law_photo_ancestor(node,"EXT_TECHNOLOGY_PANEL"))
             mobile_decoration_visible(cpu,node,applied_scale<=100);  /* desktop swirls run through the left-aligned title */
         if(applied_scale<=100){law_photo_restore(cpu,node);technology_restore(cpu,node);}
-        else if(!strcmp(name,"EXT_TECHNOLOGY_PANEL")||(!strcmp(name,"FRAME")&&parent_name&&!strcmp(parent_name,"EXT_TECHNOLOGY_PANEL"))||!strcmp(name,"ANI")){
+        else if(phone_fix_owned(node)&&!((!strcmp(name,"TECHTREE")||!strcmp(name,"GOAL_ENTRIES_SCROLL_PANE"))&&rd64(node)==GVA(0x141DA74C8))){
+            /* placed by phone_technology_recipe below; see phone_fix_owned */
+        } else if(!strcmp(name,"EXT_TECHNOLOGY_PANEL")||(!strcmp(name,"FRAME")&&parent_name&&!strcmp(parent_name,"EXT_TECHNOLOGY_PANEL"))||!strcmp(name,"ANI")){
             if(law_photo_remember(node)){law_photo_unanchor(cpu,node);law_photo_size(cpu,node,width,height);law_photo_place(cpu,node,0,0,1,1);}
         } else if(!strcmp(name,"Background")&&parent_name&&!strcmp(parent_name,"ANI"))law_photo_place(cpu,node,4,44,(width-8)/1250,(height-52)/583);
         else if(!strcmp(name,"top")&&parent_name&&!strcmp(parent_name,"ANI"))law_photo_place(cpu,node,0,8,1,1);
@@ -709,8 +755,13 @@ static void technology_contents(CPU *cpu,uint64_t node,unsigned depth,unsigned *
                 uint64_t card=law_photo_child(parent,"DETAILS_WINDOW");
                 float details=card&&ui_visible_chain(card)?fminf(210,width*.33f):0;
                 // Both native panes share scroll offsets. Scale the panes, not their moving children.
-                law_photo_unanchor(cpu,node);law_photo_size(cpu,node,(!strcmp(name,"TECHTREE")?width-92-details:66)/.55f,(height-136)/.55f);
-                law_photo_place(cpu,node,!strcmp(name,"TECHTREE")?78:8,94,.55f,.55f);
+                /* cam14 (12-02): with PHONE_FIX_TECH the phone recipe boxes both panes at .72 later in the same
+                 * pass; writing .55 here first made every pass flip the pane scale .55 -> .72, and native
+                 * callbacks/recipes that read the chain in between centred names with sx .55 (single-frame shake). */
+                if(!phone_ui_fix(PHONE_FIX_TECH)){
+                    law_photo_unanchor(cpu,node);law_photo_size(cpu,node,(!strcmp(name,"TECHTREE")?width-92-details:66)/.55f,(height-136)/.55f);
+                    law_photo_place(cpu,node,!strcmp(name,"TECHTREE")?78:8,94,.55f,.55f);
+                }
                 // The PC controller disables dragging and the tree has no mouse-focus flag; enable the native handler and clip both viewports.
                 uint32_t missing=0x04000010&~rd32(node+0x1e0);
                 if(missing)call_value(cpu,UINT64_C(0x140EC0F60),node,missing);
@@ -719,7 +770,7 @@ static void technology_contents(CPU *cpu,uint64_t node,unsigned depth,unsigned *
         } else if((!strcmp(name,"GOAL_ENTRY")||!strcmp(name,"WORKSHOP_ICON"))&&parent_name&&!strcmp(parent_name,"GOAL_ENTRIES_SCROLL_PANE")){
             law_photo_saved *base=law_photo_remember(node);
             if(base)layout_position(cpu,node,base->base.x+30,rdss(node+0xc4));
-        } else if(!strcmp(name,"DETAILS_WINDOW")){
+        } else if(!strcmp(name,"DETAILS_WINDOW")&&!(phone_ui_fix(PHONE_FIX_TECH)&&phone_ui_fix(PHONE_TECH_CARD_TOP))){
             uint64_t main=law_photo_child(node,"MAIN_LAYOUT"),info=main?law_photo_child(main,"INFO_PANE_LAYOUT"):0;
             float content=info?rdss(info+0x104):520;
             if(!isfinite(content)||content<=0)content=520;
@@ -741,6 +792,7 @@ static void technology_contents(CPU *cpu,uint64_t node,unsigned depth,unsigned *
         } else if(!strcmp(name,"bottom")&&parent_name&&!strcmp(parent_name,"ANI"))law_photo_place(cpu,node,0,height-42,1,1);
     }
     unsigned count=0;
+    phone_technology_recipe(cpu,node,width,height);
     for(uint64_t child=rd64(node+0x220);child&&count++<512;child=rd64(child+0x240))technology_contents(cpu,child,depth+1,budget,width,height);
 }
 
@@ -857,6 +909,7 @@ static void viewport_decoration(CPU *cpu,uint64_t node,float width,float height)
     unsigned header=!strcmp(name,"HEADER_LAYOUT")&&rd64(node)==GVA(0x141DE0A48);
     unsigned background=0;
     unsigned photo_fade=(!strcmp(name,"darken_lefttop")||!strcmp(name,"darken_rightbottom"));
+    if(photo_fade&&applied_scale>100&&phone_ui_fix(PHONE_FIX_PHOTO)&&law_photo_family(node)==2)return;
     if((strstr(name,"BACKGROUND")||strstr(name,"DARKEN")||strstr(name,"darken")||strstr(name,"BLACK"))&&rd64(node)!=GVA(0x141D796F8)){
         uint32_t background_id=rd32(node+0x1e4);int found=ui_index_find(background_index,1023u,node,background_id);
         unsigned i=found>=0?(unsigned)found:background_count;
@@ -1506,6 +1559,9 @@ static uint64_t ui_find_named(uint64_t node,const char *want,unsigned depth,unsi
     return 0;
 }
 
+#include "mobile_selection_phone.inc"
+#include "mobile_phone_readability.inc"
+
 static void dialog_contents(CPU *cpu,uint64_t node,unsigned depth,unsigned *budget,float width,float height){
     if(!node||depth>32||!*budget)return;
     --*budget;
@@ -1514,6 +1570,15 @@ static void dialog_contents(CPU *cpu,uint64_t node,unsigned depth,unsigned *budg
     // This transparent resource-bar blocker covers the expedition buttons after fitting the bar.
     if(name&&!strcmp(name,"lock_click_btn")&&law_photo_ancestor(node,"EXT_RESOURCES_PANEL"))mobile_input(cpu,node,0);
     const char *parent_name=parent?(const char*)(uintptr_t)rd64(parent+0x1d8):NULL;
+    if(name&&!strcmp(name,"HEADER_LAYOUT")&&law_photo_ancestor(node,"EXT_SCENARIOS_PANEL")){
+        /* Menus keep a 1280x720 canvas (applied_scale=100) even when their
+         * INK_PANEL uses the requested 200% zoom. Move the static heading
+         * parent so native centred-text refreshes cannot undo the offset. */
+        mobile_layout *base=remember_layout(node);
+        if(base){unsigned enabled=fp_port_setting_get(FP_SETTING_UI_SCALE)>100&&phone_ui_fix(PHONE_A_U29);
+            layout_position(cpu,node,base->x-(enabled?50:0),base->y+(enabled?25:0));}
+    }
+
     if(name&&law_photo_ancestor(node,"EXT_ECONOMY_PANEL")){
         if(applied_scale<=100)law_photo_restore(cpu,node);
         else if(!strcmp(name,"CLOSE_BUTTON"))law_photo_place(cpu,node,width-144,8,.8f,.8f);
@@ -1679,15 +1744,29 @@ static void dialog_contents(CPU *cpu,uint64_t node,unsigned depth,unsigned *budg
      * (not phone_text_fit: its one-line shrink undoes this for a box whose wrap limit +0x384 is 0). */
     if(rd64(node)==GVA(0x141DED7D8)&&name&&!strcmp(name,"DIARY_TEXT")&&law_photo_ancestor(node,"EXT_DIARY_DISPLAY"))
         diary_text_fit(cpu,node);
+    selection_phone_node(cpu,node,name);
     unsigned count=0;
     for(uint64_t child=rd64(node+0x220);child&&count++<512;child=rd64(child+0x240))
         dialog_contents(cpu,child,depth+1,budget,width,height);
 }
 
+static int general_build_position(CPU *cpu,void (*original)(CPU*));
 void fp_mobile_ui_position(CPU *cpu,void (*original)(CPU*)) {
     uint64_t node=cpu->rcx;unsigned adapted=0;
     const char *node_name=(const char*)(uintptr_t)rd64(node+0x1d8);
+    if(node_name&&!strcmp(node_name,"HEADER_LAYOUT")&&cpu->rdx
+       &&fp_port_setting_get(FP_SETTING_UI_SCALE)>100&&phone_ui_fix(PHONE_A_U29)
+       &&law_photo_ancestor(node,"EXT_SCENARIOS_PANEL")){
+        int i=ui_index_find(mobile_layout_index,8191u,node,rd32(node+0x1e4));
+        if(i>=0){float position[4];uint64_t input=cpu->rdx;
+            memcpy(position,(void*)(uintptr_t)input,16);
+            position[0]=mobile_layouts[i].x-50;position[1]=mobile_layouts[i].y+25;
+            cpu->rdx=(uintptr_t)position;original(cpu);if(cpu->rdx==(uintptr_t)position)cpu->rdx=input;return;}
+    }
     if(law_photo_position(cpu,original))return;
+    if(phone_signing_position(cpu,original))return;
+    if(phone_technology_position(cpu,original))return;
+    if(phone_review_position(cpu,original))return;
     if(placing_decoration){unsigned dock=rd32(node+0x138);wr32(node+0x138,0);original(cpu);wr32(node+0x138,dock);return;}
     if(node_name&&(!strcmp(node_name,"EXT_SOCIETY_ISSUES_PANEL")||!strcmp(node_name,"SEARCH_CITIZENS_BUTTON"))){
         float position[4];uint64_t input=cpu->rdx;memcpy(position,(void*)(uintptr_t)input,16);
@@ -1729,6 +1808,7 @@ void fp_mobile_ui_position(CPU *cpu,void (*original)(CPU*)) {
         cpu->rdx=(uintptr_t)position;original(cpu);wr32(node+0x138,dock);
         if(cpu->rdx==(uintptr_t)position)cpu->rdx=input;return;
     }
+    if(general_build_position(cpu,original))return;
     if(inside_original_dialog(node)){original(cpu);return;}
     pthread_mutex_lock(&input_mutex);
     {
@@ -1762,6 +1842,8 @@ void fp_mobile_ui_position(CPU *cpu,void (*original)(CPU*)) {
 }
 
 #include "mobile_dialog_mask.inc"
+#include "mobile_general_fixes.inc"
+#include "mobile_gesture_fixes.inc"
 #include "switch_ui.inc"
 
 /* Diagnostics for the picture templates (debug.fp.header_sfx, re-read every two seconds): bits 1, 2, 4
@@ -1781,6 +1863,8 @@ static unsigned header_sfx_skipped(void){
 }
 
 void fp_mobile_ui_template(CPU *cpu,void (*original)(CPU*)) {
+    if(phone_review_template(cpu,original))return;
+    if(general_save_mask(cpu,original))return;
     if(dialog_mask_render(cpu,original))return;
     if(law_photo_template(cpu,original))return;
     uint64_t node=cpu->rcx;
@@ -1908,7 +1992,7 @@ static void selection_tab_fit(CPU *cpu,uint64_t node){
     mobile_layout *base=remember_layout(node);if(!base||base->sx<=0||base->sy<=0)return;
     float scale=1;
     if(applied_scale>100&&isfinite(selection_limit)){
-        unsigned budget=3000;float content=visual_extent(node,0,&budget);
+        unsigned budget=3000;float content=selection_phone_extent(node,visual_extent(node,0,&budget));
         float x,y,sx,sy;parent_transform(node,&x,&y,&sx,&sy);
         float top=y+sy*(rdss(node+0xc4)+rdss(node+0xd4)*rdss(node+0xf4));
         if(content>0&&sy>0&&isfinite(top)){
@@ -2080,6 +2164,20 @@ static void prepare_canvas(CPU *cpu,uint64_t node,unsigned depth,unsigned parent
         if(base)layout_scale(cpu,node,covered?0:base->sx,covered?0:base->sy);
     }
     float width=rdss(GVA(0x142980E60)),height=rdss(GVA(0x142980E64));
+    if(node_name&&(!strcmp(node_name,"ECONOMY_BUTTON")||!strcmp(node_name,"SOCIOTECH_BUTTON"))){
+        uint64_t parent=rd64(node+0x230);const char *parent_name=parent?law_photo_name(parent):NULL;
+        if(parent_name&&!strcmp(parent_name,"MAIN_BUTTONS")){
+            mobile_layout *base=remember_layout(node);
+            /* The centred PC buttons need the phone's side gutters beside the right-anchored
+             * population box. On narrow tablets at large HUD scales, use a row above that box.
+             * Keep both buttons together; their artwork and hit regions follow the same node. */
+            float aspect=frostpunk_display_aspect?frostpunk_display_aspect():16.f/9.f;
+            unsigned stacked=applied_scale>100&&width<=720.f&&aspect<1.9f;
+            /* Leave a gutter beside the Londoners timer at the left of the raised row. */
+            if(base)layout_position(cpu,node,base->x+(stacked?16.f:0.f),base->y-(stacked?64.f:0.f));
+        }
+    }
+    if(phone_signing_layout(cpu,node,width,height,depth,budget))return;
     if(phone_search_panel(cpu,node,width,height,budget))return;
     if(mobile_scouts_layout(cpu,node,width,height))return;
     if(node_name&&(!strcmp(node_name,"EXT_SOCIETY_ISSUES_PANEL")||!strcmp(node_name,"SEARCH_CITIZENS_BUTTON"))){
@@ -2240,6 +2338,7 @@ static void prepare_canvas(CPU *cpu,uint64_t node,unsigned depth,unsigned parent
             unsigned columns=base?selection_columns(cpu,node,0,&content_height,0):0;
             if(columns==1){content_height=225;selection_columns(cpu,node,0,&content_height,1);}
             if(base){w=base->w;h=base->h;}
+            selection_phone_dimensions(node,&w,&h);
             // Native action buttons extend below their nominal pane; keep their outlines inside the frame.
             selection_limit=INFINITY;
             if(columns==1&&applied_scale>100){
@@ -2311,6 +2410,9 @@ static void prepare_canvas(CPU *cpu,uint64_t node,unsigned depth,unsigned parent
         return;
     }
     if(node_name&&!strcmp(node_name,"BUILDING_TABS_PANEL")&&rdss(node+0x210)>0){
+        /* The phone recipe owns the final row, including the ten-category fit.
+         * Feeding its adapted cells back into desktop fitting compounds scale. */
+        if(applied_scale>100&&phone_ui_fix(PHONE_BUILD_TABS))return;
         float x,y,sx,sy;parent_transform(node,&x,&y,&sx,&sy);
         float right=0;unsigned count=0;
         for(uint64_t child=rd64(node+0x220);child&&count++<64;child=rd64(child+0x240))
@@ -2329,7 +2431,7 @@ static void prepare_canvas(CPU *cpu,uint64_t node,unsigned depth,unsigned parent
             float position[4]={149.6f,7,0,1};call(cpu,UINT64_C(0x140EC3FD0),node,position,0,0,0);
         }
     }
-    if(widget){
+    if(widget&&!(applied_scale>100&&(general_fixes_mask()&8u))){
         float position[4];memcpy(position,(void*)(uintptr_t)(node+0xc0),16);
         float base=widget==1?84:widget==2?11:1214;
         float expected=base+(1280-width)*.5f*(widget==3?-1:1);
@@ -2615,13 +2717,17 @@ static void subtitle_scale(CPU *cpu){
     layout_scale(cpu,node,sx,sy);layout_position(cpu,node,x,y);
 }
 
-void fp_mobile_ui_before(CPU *cpu) {
+static unsigned phone_layout_depth;
+static void mobile_ui_before(CPU *cpu) {
     intro_videos(cpu->rcx);
     subtitle_scale(cpu);
     free_building_first_start(cpu);
     loading_hint_scale(cpu);
+    general_loading_fix(cpu);
     mobile_overlay_text(cpu);
     fp_mobile_ui_scale();
+    if(fp_debug_tick)fp_debug_tick(cpu,panels,panels&&camera_available&&!pause_menu_visible
+        &&!rd8(panels+0x865)&&!rd8(GVA(0x142982F8D)));
     if(!panels||!camera_available||pause_menu_visible||rd8(panels+0x865)||rd8(GVA(0x142982F8D)))debug_ready_since=0;
     else if(atomic_load(&debug_requested)){
         struct timespec now;clock_gettime(CLOCK_MONOTONIC,&now);
@@ -2636,9 +2742,15 @@ void fp_mobile_ui_before(CPU *cpu) {
         }
     }
     uint64_t screen=cpu->rcx;
+    if(!phone_review_in_layout){
+        phone_review_screen=phone_review_screen_ready(screen)?screen:0;
+        phone_review_screen_id=phone_review_screen?rd32(screen+0x1e4):0;
+    }
     if(rd8(screen+0x2d5))return;
+    if(!phone_review_in_layout&&!law_photo_placing&&phone_layout_depth==1)phone_layout_collect(screen);
     unsigned budget=50000;
     ++ui_pass;
+    if(!phone_review_in_layout&&phone_review_screen){unsigned review_restore_budget=50000;phone_review_restore(cpu,screen,0,&review_restore_budget);}
     unsigned rows=ui_rows_enabled();
     if(rows||ui_row_touched){
         unsigned proposal_budget=24000;
@@ -2648,7 +2760,7 @@ void fp_mobile_ui_before(CPU *cpu) {
     switch_mode=frostpunk_switch_ui();
     atomic_store(&switch_available,switch_mode&&camera_available&&!building_available&&!road_available&&!phone_hud_covered&&!pause_menu_visible&&!atomic_load(&switch_modal_visible));
     if(!atomic_load(&switch_available))atomic_store(&switch_menu,0);
-    if(switch_mode||fp_port_setting_get(FP_SETTING_UI_SCALE)>100||mobile_docked_count||fitted_count||mobile_layout_count)prepare_canvas(cpu,screen,0,0,&budget);
+    if(switch_mode||fp_port_setting_get(FP_SETTING_UI_SCALE)>100||mobile_docked_count||fitted_count||mobile_layout_count||phone_review_count)prepare_canvas(cpu,screen,0,0,&budget);
     unsigned count=0;
     for(uint64_t root=rd64(screen+0x220);root&&count++<512;root=rd64(root+0x240)){
         if(original_dialog(root))continue;
@@ -2672,9 +2784,39 @@ void fp_mobile_ui_before(CPU *cpu) {
         pthread_mutex_unlock(&input_mutex);
         if(node){float position[4]={0,y,0,1};call(cpu,UINT64_C(0x140EC3FD0),node,position,0,0,0);}
     }
+    general_fixes(cpu,screen);
+    /* Complete the guarded phone layout before native EC7240 consumes it.
+     * Restoring before that update and enlarging only afterward paints the
+     * authored fonts each frame, even though the final fixture state is large. */
+    if(!phone_review_in_layout&&phone_review_screen==screen){
+        phone_review_in_layout=1;phone_review_apply(cpu,screen,0);phone_review_in_layout=0;
+    }
     // Menus keep updating while the gameplay camera is suspended.
     pthread_mutex_lock(&input_mutex);snapshot_ui();pthread_mutex_unlock(&input_mutex);
     law_photo_actions(cpu);
+}
+
+void fp_mobile_ui_before(CPU *cpu){
+    atomic_store(&phone_review_dim_enabled,fp_port_setting_get(FP_SETTING_UI_SCALE)>100
+        &&phone_ui_fix(0x40u)&&(phone_review_mask()&0x20));
+    ++phone_fix_pass;++phone_ui_depth;
+    uint64_t screen=cpu->rcx;
+    ++phone_layout_depth;mobile_ui_before(cpu);--phone_layout_depth;
+    phone_fix_snapshot_text(cpu);
+    if(phone_pin_trace)phone_pin_trace_log("B",screen,0);
+}
+
+/* Repair modal positions written during native EC7240. Readability was already
+ * applied before it consumed the layout; constructors/callbacks do not run this pass. */
+void fp_mobile_ui_after(CPU *cpu,uint64_t screen){
+    if(phone_pin_trace)phone_pin_trace_log("A",screen,0);
+    phone_fix_reassert(cpu);
+    if(phone_ui_depth)--phone_ui_depth;
+    if(phone_review_in_layout||screen!=phone_review_screen||!phone_review_screen_ready(screen)
+       ||rd32(screen+0x1e4)!=phone_review_screen_id)return;
+    phone_review_screen=0;
+    phone_review_in_layout=1;phone_review_apply(cpu,screen,1);phone_review_in_layout=0;
+    pthread_mutex_lock(&input_mutex);snapshot_ui();pthread_mutex_unlock(&input_mutex);
 }
 
 static void dump_ui(FILE *file,uint64_t node,unsigned depth,unsigned *budget) {
@@ -2700,6 +2842,9 @@ static void dump_ui(FILE *file,uint64_t node,unsigned depth,unsigned *budget) {
             (unsigned long long)object,object?rd32(object+0xd0):0,law_photo_camera_count,
             (unsigned long long)law_photo_touch_controller,law_photo_empty_left);
     }
+    fprintf(file,"\talpha=%.6f\tstate30=%08x\tstate34=%08x\tstate270=%08x",
+        rdss(node+0x12c),rd32(node+0x30),rd32(node+0x34),rd32(node+0x270));
+    if(rd64(node)==GVA(0x141DA74C8))fprintf(file,"\tscroll370=%u",rd32(node+0x370));
     fprintf(file,"\tid=%u",rd32(node+0x1e4));
     fputc('\n',file);
 
@@ -2725,6 +2870,8 @@ static unsigned snapshot_due(void){
 
 static void snapshot_ui(void) {
     if(!snapshot_due())return;
+    phone_tap_reset();
+    uint32_t debug_menu_id=0;debug_menu_bounds=(touch_rect){1,1,0,0,0};
     uint64_t list=rd64(GVA(0x142A89088));uint32_t count=rd32(GVA(0x142A89090));
     uint64_t screens[32];unsigned used=0,modal=0;
     uint32_t clock_ids[8];unsigned clock_count=0;
@@ -2733,9 +2880,11 @@ static void snapshot_ui(void) {
     struct {uint32_t id;float fraction;} notify_buttons[24];unsigned notify_button_count=0;
     notify_icon_count=0;
     uint32_t scroll_ids[128],scroll_flags[128];unsigned scroll_count=0;
+    uint64_t technology_panel=0;unsigned technology_rect_shown=0;
     struct {uint32_t id;uint64_t screen;unsigned visible;} editors[128];unsigned editor_count=0;
     uint32_t arrow_ids[256],arrow_rows[256],arrow_sides[256];unsigned arrow_count=0;
     setting_target_count=slider_target_count=0;
+    gesture_snapshot_reset();
     memset(switch_targets,0,sizeof(switch_targets));
     construction_close_target=0;construction_open=0;
     law_photo_touch_reset();
@@ -2774,6 +2923,8 @@ static void snapshot_ui(void) {
             }
         }
         const char *control_name=(const char*)(uintptr_t)rd64(control+0x1d8);
+        if(control_name&&!strcmp(control_name,"EXT_TECHNOLOGY_PANEL"))technology_panel=control;
+        phone_tap_control(control,control_name);
         int radial=switch_mode&&atomic_load(&switch_menu)?switch_button_index(control_name):-1;
         if(radial>=0&&ui_visible_chain(control)&&(rd32(control+0x1e0)&0x10)){
             switch_ids[radial]=rd32(control+0x1e4);switch_present|=1u<<(unsigned)radial;
@@ -2783,6 +2934,8 @@ static void snapshot_ui(void) {
             construction_ids[build]=rd32(control+0x1e4);construction_present|=1u<<(unsigned)build;
         }
         law_photo_touch_control(control);
+        gesture_touch_control(control);
+        if(control_name&&!strcmp(control_name,"INGAME_MENU_BUTTON")&&ui_visible_chain(control))debug_menu_id=rd32(control+0x1e4);
         if(control_name&&control_name[0]=='B'&&!strcmp(control_name,"BUTTON")&&notify_button_count<24){
             uint64_t parent=rd64(control+0x230);const char *parent_name=parent?(const char*)(uintptr_t)rd64(parent+0x1d8):NULL;
             unsigned tutorial=parent_name&&!strcmp(parent_name,"TUTORIAL_NOTIFICATION");
@@ -2838,6 +2991,7 @@ static void snapshot_ui(void) {
                 const char *name=(const char*)(uintptr_t)rd64(row+0x1d8);
                 if(name&&(!strcmp(name,"DIFFICULTY_SLIDER")||!strcmp(name,"MAIN_DIFFICULTY_SLIDER"))){difficulty=1;break;}
             }
+            if(!difficulty&&(gesture_fixes&0x20)&&law_photo_ancestor(control,"EXT_PHOTO_MODE_PANEL")){row=rd64(control+0x230);difficulty=row!=0;}
             if(difficulty){
                 unsigned n=slider_target_count++;slider_targets[n].id=rd32(control+0x1e4);
                 slider_targets[n].enabled=0;slider_targets[n].bounds=(touch_rect){1,1,0,0};
@@ -2853,12 +3007,14 @@ static void snapshot_ui(void) {
             unsigned building_list=control_name&&!strcmp(control_name,"BUILDING_SCROLL_PANE")&&construction_widget(control)==1;
             if(building_list||(control_name&&(!strcmp(control_name,"SETTINGS_SCROLL_PANE")||!strcmp(control_name,"CONTROLS_SCROLL_PANE"))))wr32(control+0x370,1);
             if(applied_scale>100&&control_name&&(!strcmp(control_name,"TECHTREE")||!strcmp(control_name,"GOAL_ENTRIES_SCROLL_PANE"))
-               &&law_photo_ancestor(control,"EXT_TECHNOLOGY_PANEL")&&rd32(control+0x370)==1&&rectangle_count<512){
+               &&technology_scroll_shown(control)&&rd32(control+0x370)==1&&rectangle_count<512){
                 float x,y,sx,sy;parent_transform(control,&x,&y,&sx,&sy);
                 float a=rdss(control+0xf0),b=rdss(control+0xf4),w=rdss(GVA(0x142980E60)),h=rdss(GVA(0x142980E64));
                 float left=x+sx*(rdss(control+0xc0)+rdss(control+0xd0)*a),top=y+sy*(rdss(control+0xc4)+rdss(control+0xd4)*b);
-                if(w>0&&h>0&&sx*a>0&&sy*b>0)
+                if(w>0&&h>0&&sx*a>0&&sy*b>0){
                     rectangles[rectangle_count++]=(touch_rect){left/w,top/h,(left+rdss(control+0x100)*sx*a)/w,(top+rdss(control+0x104)*sy*b)/h,4096};
+                    technology_panel=law_photo_ancestor(control,"EXT_TECHNOLOGY_PANEL");technology_rect_shown=1;
+                }
             }
             scroll_ids[scroll_count]=rd32(control+0x1e4);
             scroll_flags[scroll_count++]=building_list?(16384|4096|32):control_name&&(!strcmp(control_name,"SETTINGS_SCROLL_PANE")||!strcmp(control_name,"CONTROLS_SCROLL_PANE"))
@@ -2872,6 +3028,18 @@ static void snapshot_ui(void) {
         for(unsigned depth=0;parent&&depth<6;++depth,parent=rd64(parent+0x230)){
             const char *parent_name=(const char*)(uintptr_t)rd64(parent+0x1d8);
             if(parent_name&&!strcmp(parent_name,"EXT_TIME_PANEL")){clock_ids[clock_count++]=rd32(control+0x1e4);break;}
+        }
+    }
+    if(technology_panel){
+        static uint64_t logged_panel,logged_ns;static uint32_t logged_id;static unsigned logged_shown=~0u;
+        uint32_t id=rd32(technology_panel+0x1e4);
+        if(logged_panel!=technology_panel||logged_id!=id||logged_shown!=technology_rect_shown){
+            uint64_t now=monotonic_ns();
+            if(!logged_ns||now-logged_ns>=UINT64_C(250000000)){
+                fprintf(stderr,"FP_TECH_RECT shown=%u flags=%08x state270=%08x alpha=%.3f\n",technology_rect_shown,
+                    rd32(technology_panel+0x1e0),rd32(technology_panel+0x270),rdss(technology_panel+0x12c));
+                logged_panel=technology_panel;logged_id=id;logged_shown=technology_rect_shown;logged_ns=now;
+            }
         }
     }
     for(unsigned s=0;s<used;++s){
@@ -2906,6 +3074,9 @@ static void snapshot_ui(void) {
             r.flags=touch_flags;
             for(unsigned v=0;v<4;++v){float x=(rdss(at+v*16)+1)*.5f,y=(1-rdss(at+v*16+4))*.5f;
                 r.left=fminf(r.left,x);r.right=fmaxf(r.right,x);r.top=fminf(r.top,y);r.bottom=fmaxf(r.bottom,y);}
+            gesture_touch_hit(rd32(at+0x40),flags,r);
+            phone_tap_hit(screen,rd32(at+0x40),flags,r,at);
+            if(debug_menu_id&&debug_menu_id==rd32(at+0x40)&&!(flags&2)&&(flags&0x10))debug_menu_bounds=r;
             if(!(flags&2)&&(flags&0x10))for(unsigned index=0;index<5;++index)
                 if((switch_present&(1u<<index))&&switch_ids[index]==rd32(at+0x40)){
                     float x=(r.left+r.right)*.5f,y=(r.top+r.bottom)*.5f;
@@ -2947,8 +3118,14 @@ static void snapshot_ui(void) {
     atomic_store(&switch_modal_visible,modal);
     if(modal){atomic_store(&switch_menu,0);atomic_store(&switch_available,0);}
     construction_open=(construction_present&7u)!=0;
+    gesture_touch_finish();
     law_photo_touch_finish();
     if(dump){
+        fprintf(dump,"TAP_CACHE\t%u\t%u\t%u\t%u\n",phone_tap_enabled,phone_tap_count,phone_tap_control_count,phone_tap_overflow);
+        for(unsigned i=0;i<phone_tap_count;++i){const phone_tap_hit_t *h=&phone_taps[i];if(!h->eligible)continue;
+            fprintf(dump,"TAP_TARGET\t%u\t%llx\t%.6f\t%.6f\t%.6f\t%.6f\t%.6f\t%.6f\t%.6f\t%.6f\n",h->id,
+                (unsigned long long)h->panel,h->rect.left,h->rect.top,h->rect.right,h->rect.bottom,
+                h->region.left,h->region.top,h->region.right,h->region.bottom);}
         fprintf(dump,"SNAPSHOT\t%u\t%u\t%u\t%u\n",count,used,rectangle_count,arrow_count);
         fprintf(dump,"LAW_TOUCH\t%llx\t%llx\t%u\t%.6f\t%u\t%u\n",
             (unsigned long long)law_photo_touch_controller,(unsigned long long)law_photo_touch_view,law_photo_touch_id,
@@ -2983,6 +3160,8 @@ static void rotate_building(CPU *cpu,uint64_t system,float angle) {
  * frostpunk_mobile_context reports "the next zoom-out opens the map" from the live level index. */
 static _Atomic uint64_t gate_system;
 static _Atomic int gate_first_distant=-1;
+static _Atomic int gate_map_active;
+__attribute__((visibility("default"))) int frostpunk_mobile_world_map_active(void) {return atomic_load_explicit(&gate_map_active,memory_order_acquire);}
 static uint64_t gate_entry;static uint32_t gate_count;
 static uint64_t call_result(CPU *cpu,uint64_t function,uint64_t object){
     CPU c=*cpu;c.rsp=(c.rsp-512)&~UINT64_C(15);c.rcx=object;
@@ -3003,6 +3182,7 @@ static void map_gate_update(CPU *cpu,uint64_t system){
      if(level!=logged_level||distant!=logged_distant){logged_level=level;logged_distant=distant;
         fprintf(stderr,"FP_MAP_LEVEL index=%d distant_available=%u\n",level,distant);}}
     atomic_store(&gate_system,system);
+    atomic_store_explicit(&gate_map_active,fp_c3_distant_level((int32_t)rd32(system+0x1F4),atomic_load(&gate_first_distant),count,rd8(system+0x21C)),memory_order_release);
 }
 static unsigned map_gate_next_opens(void){
     uint64_t system=atomic_load(&gate_system);int first=atomic_load(&gate_first_distant);
@@ -3185,6 +3365,70 @@ static void zoom_apply(CPU *cpu,uint64_t system,uint64_t controller,float delta,
     call(cpu,UINT64_C(0x141C361A0),controller,look,0,0,0);
 }
 
+/* Match the original generator-focus lookup (141252EC0 / 141253E5F), not world origin.
+ * Camera config +0x24 is the initial level (14124FB44), +0x1c the initial heading
+ * (14124F664 / 14124FBA5). Negative headings are authored; nonnegative means keep yaw. */
+static void camera_focus_generator(CPU *cpu,uint64_t system,uint64_t controller,int city){
+    uint64_t world=rd64(GVA(0x143FE8B08)),list=rd64(system+0xb8);
+    uint64_t handle=world?rd64(world+0x2208):0,generator=handle?rd64(handle):0;
+    int level=(int32_t)rd32(system+0x1f4),normal=list?(int32_t)rd32(list+0x24):-1;
+    if(!generator||!list||level<0||level>=city||normal<0||normal>=city)return;
+    int wanted=level>normal?normal:level;
+    uint64_t entry=zoom_level_entry(cpu,system,wanted);if(!entry)return;
+    float focus[4]={rdss(generator+0x140),rdss(entry+0x44),rdss(generator+0x148),1};
+    float heading=rdss(list+0x1c),pitch=rdss(entry+0x24),distance=rdss(entry+0x1c);
+    if(heading>=0)heading=initial_heading;
+    if(!isfinite(heading)||!isfinite(pitch)||!isfinite(distance)||distance<=0)return;
+    for(unsigned i=0;i<3;++i)if(!isfinite(focus[i]))return;
+    if(wanted!=level){
+        float eye_before[4],focus_before[4],rotation_before[4];
+        memcpy(eye_before,(void*)(uintptr_t)(controller+0x30),16);
+        memcpy(focus_before,(void*)(uintptr_t)(controller+0x160),16);
+        memcpy(rotation_before,(void*)(uintptr_t)(controller+0x20),16);
+        CPU c=*cpu;c.rsp=(c.rsp-512)&~UINT64_C(15);c.rcx=system;c.rdx=(unsigned)wanted;c.r8=1;
+        push64(&c,UINT64_C(0xe5ee0010));dispatch(&c,UINT64_C(0x1412537F0));
+        c=*cpu;c.rsp=(c.rsp-512)&~UINT64_C(15);c.rcx=system;
+        push64(&c,UINT64_C(0xe5ee0010));dispatch(&c,UINT64_C(0x14124DCD0));
+        /* SetZoomLevel may finish its old transition; animate from the visible pose. */
+        memcpy((void*)(uintptr_t)(controller+0x30),eye_before,16);
+        memcpy((void*)(uintptr_t)(controller+0x160),focus_before,16);
+        memcpy((void*)(uintptr_t)(controller+0x20),rotation_before,16);
+    }
+    zoom_fast_restore();zoom_active=zoom_settling=0;
+    CPU c=*cpu;c.rsp=(c.rsp-512)&~UINT64_C(15);
+    uint64_t eye=c.rsp+0x100,target=c.rsp+0x120;
+    memcpy((void*)(uintptr_t)target,focus,16);
+    wrss(c.rsp+0x20,pitch);wrss(c.rsp+0x28,distance);wr64(c.rsp+0x30,1);
+    c.rcx=system;c.rdx=eye;c.r8=target;c.xmm[3].f32[0]=heading;
+    push64(&c,UINT64_C(0xe5ee0010));dispatch(&c,UINT64_C(0x14124D360));
+    for(unsigned i=0;i<3;++i)if(!isfinite(rdss(eye+4*i)))return;
+    memcpy((void*)(uintptr_t)(controller+0x60),(void*)(uintptr_t)eye,16);
+    memcpy((void*)(uintptr_t)(controller+0x170),focus,16);
+    camera_bounds_clamp(cpu,system,controller);
+    memcpy((void*)(uintptr_t)eye,(void*)(uintptr_t)(controller+0x60),16);
+    memcpy((void*)(uintptr_t)target,(void*)(uintptr_t)(controller+0x170),16);
+    /* Native mode 9 animates both eye and focus and derives rotation through LookAt. */
+    c=*cpu;c.rsp=(c.rsp-512)&~UINT64_C(15);c.rcx=controller;c.rdx=eye;c.r8=target;
+    c.xmm[3].f32[0]=.5f;wr32(c.rsp+0x20,0);
+    push64(&c,UINT64_C(0xe5ee0010));dispatch(&c,UINT64_C(0x141C36060));
+    aim_offset[0]=aim_offset[1]=0;
+}
+
+#define MAP_PAN_GAIN 3.1f
+/* World map (distant camera level): the city pan factor moved the map by ~0.28 of the finger travel, so
+ * a drag felt like a slow stick. The distant level's projection needs a larger factor to keep the ground
+ * under the finger. debug.fp.map_pan overrides the factor (0 < value <= 20). */
+static float map_pan_gain(void){
+    static uint64_t checked;static float gain=MAP_PAN_GAIN;uint64_t now=monotonic_ns();
+    if(!checked||now-checked>UINT64_C(500000000)){
+        checked=now;gain=MAP_PAN_GAIN;
+#ifdef __ANDROID__
+        char value[PROP_VALUE_MAX]={0};
+        if(__system_property_get("debug.fp.map_pan",value)>0){float v=strtof(value,NULL);if(isfinite(v)&&v>0&&v<=20)gain=v;}
+#endif
+    }
+    return gain;
+}
 void fp_mobile_camera_before(CPU *cpu) {
     uint64_t system=cpu->rcx,controller=rd64(system+0xa0);
     map_gate_update(cpu,system);
@@ -3218,6 +3462,7 @@ void fp_mobile_camera_before(CPU *cpu) {
     speed=pending_speed;pending_speed=-1;
     unsigned clear=painter_clear_pending;painter_clear_pending=0;
     unsigned street_tool=street_tool_pending;street_tool_pending=0;
+    unsigned rotate=rotate_requests!=0;if(rotate)--rotate_requests;
     float zoom_delta=pending_zoom;pending_zoom=0;unsigned zoom_settle=zoom_settle_pending;zoom_settle_pending=0;
     int zoom_city;{int first=atomic_load(&gate_first_distant);uint64_t list=rd64(system+0xb8);
         zoom_city=first>0?first:list?(int)rd32(list+0x60):0;zoom_city_last=zoom_city;
@@ -3266,6 +3511,15 @@ void fp_mobile_camera_before(CPU *cpu) {
         call_value(cpu,UINT64_C(0x141107E40),time_system,speed==0);
     }
     if(building_available&&building_turn!=0)rotate_building(cpu,placement,building_turn);
+    if(rotate){
+        /* Re-read after gesture dispatch; a cleaned-up building painter can remain current. */
+        uint64_t currentPainter=painters?rd64(painters+0x80):0;
+        uint64_t currentPlacement=rd64(GVA(0x143FF63E8));
+        int ok=currentPainter&&rd64(currentPainter)==GVA(0x1421381E0)&&rd64(currentPainter+0x20)
+            &&currentPlacement&&rd64(currentPlacement)==GVA(0x142014120)&&rd32(currentPlacement+0x2068)>0;
+        if(ok)call_value(cpu,UINT64_C(0x141AAA610),currentPainter,0x23);
+        fprintf(stderr,"FP_ROTATE_BUTTON painter=%p ok=%d\n",(void*)(uintptr_t)currentPainter,ok);
+    }
     if(clear){
         uint64_t input=rd64(GVA(0x143FE8C40));unsigned state=input?rd32(input+0xA8):~0u;
         if(state==2&&painters&&rd64(painters+0x80)){
@@ -3288,18 +3542,13 @@ void fp_mobile_camera_before(CPU *cpu) {
     float distance=sqrtf((position[0]-target[0])*(position[0]-target[0])+(position[1]-target[1])*(position[1]-target[1])+(position[2]-target[2])*(position[2]-target[2]));
     if(!isfinite(distance)||distance<1)return;
     if(saved_controller!=controller){
-        saved_controller=controller;memcpy(initial_position,position,16);memcpy(initial_target,target,16);
-        memcpy(initial_rotation,(void*)(uintptr_t)(controller+0x20),16);initial_distance=distance;
+        saved_controller=controller;
+        CPU c=*cpu;c.rsp=(c.rsp-512)&~UINT64_C(15);c.rcx=system;
+        push64(&c,UINT64_C(0xe5ee0010));dispatch(&c,UINT64_C(0x14124D730));
+        initial_heading=c.xmm[0].f32[0];
         fprintf(stderr,"FP_TOUCH_CAMERA controller=%llx distance=%.3f direct=1\n",(unsigned long long)controller,distance);
     }
-    if(reset){
-        memcpy((void*)(uintptr_t)(controller+0x20),initial_rotation,16);memcpy((void*)(uintptr_t)(controller+0x130),initial_rotation,16);
-        memcpy((void*)(uintptr_t)(controller+0x30),initial_position,16);memcpy((void*)(uintptr_t)(controller+0x60),initial_position,16);
-        memcpy((void*)(uintptr_t)(controller+0x160),initial_target,16);memcpy((void*)(uintptr_t)(controller+0x170),initial_target,16);
-        memset((void*)(uintptr_t)(controller+0x70),0,16);memset((void*)(uintptr_t)(controller+0x180),0,16);
-        wr32(controller+0xa0,0);wrss(controller+0x1f8,initial_distance);zoom_active=zoom_settling=0;
-        aim_offset[0]=aim_offset[1]=0;return;
-    }
+    if(reset){camera_focus_generator(cpu,system,controller,zoom_city);return;}
     float length=hypotf(values[0],values[1]);
     unsigned aiming=atomic_load(&touch_construction)&&(construction_open||painter_kind);
     if(!aiming)aim_offset[0]=aim_offset[1]=0;
@@ -3310,7 +3559,7 @@ void fp_mobile_camera_before(CPU *cpu) {
         if(aim_offset[0]!=0||aim_offset[1]!=0)
             for(unsigned k=0;k<2;++k){uint64_t at=controller+(k?0x160:0x30);
                 wrss(at,rdss(at)+aim_offset[0]);wrss(at+8,rdss(at+8)+aim_offset[1]);}
-        call(cpu,UINT64_C(0x141C365D0),controller,vector,0,distance*length*1.4f,1);
+        call(cpu,UINT64_C(0x141C365D0),controller,vector,0,distance*length*1.4f*(atomic_load_explicit(&gate_map_active,memory_order_acquire)?map_pan_gain():1),1);
         float wanted[4];memcpy(wanted,(void*)(uintptr_t)(controller+0x170),16);
         camera_bounds_clamp(cpu,system,controller);
         if(aiming){
@@ -3451,13 +3700,14 @@ void fp_mobile_camera_after(CPU *cpu) {
 }
 
 void fp_mobile_camera_destroy(void) {
+    if(fp_debug_reset)fp_debug_reset();
     zoom_fast_list=0;zoom_fast_frames=0;
-    atomic_store(&gate_system,0);atomic_store(&gate_first_distant,-1);gate_entry=0;gate_count=0;
+    atomic_store(&gate_system,0);atomic_store(&gate_first_distant,-1);atomic_store(&gate_map_active,0);gate_entry=0;gate_count=0;
     pthread_mutex_lock(&input_mutex);
     camera_available=building_available=road_available=rectangle_count=setting_target_count=slider_target_count=reset_pending=0;saved_controller=0;
     atomic_store(&switch_menu,0);atomic_store(&switch_available,0);memset(switch_targets,0,sizeof(switch_targets));
     atomic_store(&switch_modal_visible,0);
-    construction_close_target=0;construction_open=painter_kind=0;street_tool_pending=painter_clear_pending=0;
+    construction_close_target=0;construction_open=painter_kind=0;street_tool_pending=painter_clear_pending=rotate_requests=0;
     construction_menu_aim=.5f;atomic_store(&construction_projected,0);
     aim_offset[0]=aim_offset[1]=0;aim_point[0]=aim_point[1]=.5f;
     street_detail_units=0;

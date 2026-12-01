@@ -89,3 +89,7 @@
 0x140d9b280 buffer_unmap 21 RDDirectX11Buffer[3]
 0x140d9b2a0 buffer_update 281 RDDirectX11Buffer[4]
 0x140d9b4b0 vib_unlock 21 RDDirectx11IndexBuffer[3],RDDirectx11VertexBuffer[3]
+0x140f33f00 font_realize 608
+0x141055890 font_texture_ctor 137
+0x141056580 font_texture_execute 832
+0x141055ff0 font_texture_destroy 224

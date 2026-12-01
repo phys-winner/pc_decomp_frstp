@@ -19,6 +19,7 @@ void fp_original_L_000140EC7240(CPU*);
 void fp_original_L_000140E74B30(CPU*);
 void fp_original_L_000140F99F00(CPU*);
 void fp_original_L_000140F9D240(CPU*);
+void fp_cpu_original_L_000140F9B260(CPU*);
 void fp_original_L_000141A04EB0(CPU*);
 void fp_original_L_000141AAAFB0(CPU*);
 void fp_original_L_00014180A400(CPU*);
@@ -38,7 +39,7 @@ void L_0001419EF190(CPU* c){fp_mobile_panels_created(c,fp_original_L_0001419EF19
 void L_000141250610(CPU* c){fp_mobile_camera_before(c);fp_original_L_000141250610(c);fp_mobile_camera_after(c);}
 void L_00014124C7B0(CPU* c){fp_mobile_camera_destroy();fp_original_L_00014124C7B0(c);}
 void L_000140EC6200(CPU* c){fp_mobile_ui_scale();fp_original_L_000140EC6200(c);}
-void L_000140EC7240(CPU* c){fp_temperature_ui_before(c);fp_mobile_ui_before(c);fp_original_L_000140EC7240(c);fp_mobile_text_process(c);}
+void L_000140EC7240(CPU* c){uint64_t screen=c->rcx;fp_temperature_ui_before(c);fp_mobile_ui_before(c);fp_original_L_000140EC7240(c);fp_mobile_ui_after(c,screen);fp_mobile_text_process(c);}
 
 void L_000140E74B30(CPU* c){
     uint64_t game=c->rcx,epoch=win64_window_ui_begin();uint32_t frame=rd32(game+0x444);
@@ -46,5 +47,6 @@ void L_000140E74B30(CPU* c){
     /* Loading/synchronization returns skip native UI input handling and its frame increment. */
     if(rd32(game+0x444)!=frame)win64_window_ui_end(epoch);
 }
-void L_000140F99F00(CPU* c){fp_mobile_ui_position(c,fp_original_L_000140F99F00);}
+void L_000140F99F00(CPU* c){if(!fp_temperature_ui_position(c,fp_original_L_000140F99F00))fp_mobile_ui_position(c,fp_original_L_000140F99F00);}
 void L_000140F9D240(CPU* c){fp_mobile_ui_template(c,fp_original_L_000140F9D240);}
+void L_000140F9B260(CPU* c){fp_mobile_ui_backing(c);fp_temperature_ui_gather(c,fp_cpu_original_L_000140F9B260);}

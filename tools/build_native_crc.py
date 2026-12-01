@@ -18,7 +18,7 @@ from pathlib import Path
 
 from elftools.elf.elffile import ELFFile
 from elftools.elf.relocation import RelocationSection
-from fastbuild import BIN, CLANG, COMPILE_FLAGS, INCLUDES, INPUTS, ROOT
+from fastbuild import BIN, CLANG, COMPILER_ID, COMPILE_FLAGS, INCLUDES, INPUTS, ROOT
 
 SYMBOL = 'L_000141C04BB0'
 ORIGINAL = 'fp_original_' + SYMBOL
@@ -63,7 +63,9 @@ def ensure_routed():
     source_c = sha(NATIVE_SOURCE)
     if ROUTED_UNIT.is_file() and NATIVE_OBJECT.is_file() and RECEIPT.is_file():
         previous = json.loads(RECEIPT.read_text())
-        if (previous.get('source_text_sha256') == source_text
+        if (previous.get('compiler_sha256') == COMPILER_ID
+                and previous.get('source_unit_sha256') == sha(SOURCE_UNIT)
+                and previous.get('source_text_sha256') == source_text
                 and previous.get('native_source_sha256') == source_c
                 and previous.get('routed_object_sha256') == sha(ROUTED_UNIT)
                 and previous.get('native_object_sha256') == sha(NATIVE_OBJECT)):
@@ -150,7 +152,7 @@ def ensure_routed():
     subprocess.run([str(CLANG), *COMPILE_FLAGS, '-march=armv8-a+crc',
                     *['-I' + str(ROOT / item) for item in INCLUDES],
                     '-c', str(NATIVE_SOURCE), '-o', str(NATIVE_OBJECT)], check=True)
-    receipt = dict(source_unit=str(SOURCE_UNIT.relative_to(ROOT)).replace('\\', '/'),
+    receipt = dict(compiler_sha256=COMPILER_ID, source_unit_sha256=sha(SOURCE_UNIT), source_unit=str(SOURCE_UNIT.relative_to(ROOT)).replace('\\', '/'),
                    source_text_sha256=source_text, source_body_value=body['st_value'],
                    source_body_size=body['st_size'], call_sites=len(patched),
                    routed_object_sha256=sha(ROUTED_UNIT), native_source_sha256=source_c,

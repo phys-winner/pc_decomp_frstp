@@ -12,12 +12,27 @@
 
 namespace rdvk {
 
+bool memory_stats_enabled();
+bool release_driver_pools();
+uint64_t load_upload_limit();
+uint64_t load_garbage_limit();
+unsigned load_image_edge();
+unsigned load_batch_ops();
+bool load_map_trim();
+extern bool burst_trace_requested;
+void burst_trace_poll();
+void burst_trace_stages(const char* vs,const char* hs,const char* ds,const char* gs,const char* ps);
+void burst_trace_compute(const char* cs);
+
+enum class MemoryKind : uint32_t { Other, Buffer, StagingBuffer, RawTexture, CompressedTexture, ColorTarget, DepthTarget, CubeTarget, StagingTexture, Stream, Upload, Count };
+
 struct Allocation {
     VkDeviceMemory memory = VK_NULL_HANDLE;
     VkDeviceSize offset = 0, size = 0;
     uint8_t* mapped = nullptr;  /* host pointer of offset 0 when the memory is host visible */
     int32_t block = -1;         /* -1: dedicated allocation */
     uint32_t type = 0;
+    MemoryKind kind = MemoryKind::Other;
 };
 
 /* Sub-allocates 64 MiB blocks per memory type with a sorted free list; big requests get their
@@ -26,8 +41,9 @@ class Allocator {
 public:
     void init(const VkPhysicalDeviceMemoryProperties& properties, VkDeviceSize granularity);
     Allocation allocate(const VkMemoryRequirements& requirements, VkMemoryPropertyFlags required,
-                        VkMemoryPropertyFlags preferred, bool dedicated = false);
+                        VkMemoryPropertyFlags preferred, bool dedicated = false, MemoryKind kind = MemoryKind::Other);
     void release(const Allocation& allocation);
+    void log_usage(const char* reason, uint64_t request = 0);
     void destroy();
     uint64_t allocated_bytes() const { return allocated_.load(std::memory_order_relaxed); }
     uint64_t used_bytes() const { return used_.load(std::memory_order_relaxed); }
@@ -40,6 +56,9 @@ private:
     VkDeviceSize granularity_ = 1;
     std::vector<Block> blocks_;
     std::atomic<uint64_t> allocated_{0}, used_{0};
+    std::atomic<uint64_t> categories_[unsigned(MemoryKind::Count)]{}, host_visible_{0};
+    std::atomic<uint64_t> log_time_{0};
+    void account(const Allocation& allocation);
 };
 
 /* Linear host-visible ring for per-frame data (constant buffers, dynamic vertices, uploads):
@@ -68,13 +87,17 @@ public:
     VkBufferUsageFlags usage() const { return usage_; }
     void log_chunks();   /* diagnostics: RDVK_RING line with every chunk's size and state */
     void frame_done(uint64_t completed_serial);  /* recycle chunks of completed frames */
+    void note_pending(uint64_t bytes) { noted_pending_.store(bytes, std::memory_order_relaxed); }
     void frame_end(uint64_t serial);             /* chunks used so far belong to this serial */
     void destroy();
     uint64_t bytes() const { return bytes_; }
+    void reset_uploads(); /* upload lock held, every queued staging consumer fence-complete */
+    uint64_t trim_completed(uint64_t completed); /* scene edge only; preserve pinned/incomplete contents */
 private:
     struct Chunk {
         VkBuffer buffer = VK_NULL_HANDLE; Allocation memory; VkDeviceSize size = 0, used = 0;
         uint64_t idle_since = 0;   /* completed serial when the chunk became idle */
+        uint64_t settle_at = UINT64_MAX; /* completed serial when an active staging chunk was first idle */
         std::atomic<uint64_t> serial{0};
         std::atomic<int32_t> refs{0};
     };
@@ -83,6 +106,8 @@ private:
     VkBufferUsageFlags usage_ = 0;
     VkDeviceSize chunk_ = 0, alignment_ = 16;
     std::deque<Chunk> chunks_;
+    std::atomic<uint64_t> noted_pending_{0};
+    uint64_t frame_released_ = 0; /* bytes frame_done freed; trim_completed adds them */
     int32_t active_ = -1;
     std::vector<int32_t> retired_, idle_, empty_;   /* empty_: slots whose chunk was freed */
     uint64_t bytes_ = 0;
@@ -97,18 +122,22 @@ enum : uint32_t {
     SHADER_FEATURE_INT64 = 1u << 15, SHADER_FEATURE_FLOAT64 = 1u << 16, SHADER_FEATURE_COUNT = 17
 };
 struct Features {
+    bool compat = false;   /* Vulkan 1.1 instance, classic passes and baked state; no modern shader features */
     bool push_descriptor = false, extended_dynamic_state3_clamp = false, extended_dynamic_state3_clip = false;
     bool robustness2_null = false, tessellation = false, geometry = false, bc = false, astc = true;
     bool depth_clamp = false, sampler_anisotropy = false, independent_blend = false, index_uint8 = false;
     bool depth_bias_clamp = false, dual_src_blend = false, depth_clip = false;
     bool host_query_reset = false, occlusion_precise = false;
+    bool image_format_list = false, sampler_mirror_clamp = false;
     bool rotated_present = false;
     bool qualcomm_shader_interfaces = false;
     /* SPIR-V capabilities of the game's shaders that depend on optional device features. */
     uint32_t shader_features = 0;   /* SHADER_FEATURE_* supported by the device */
-    bool reset_dynamic_per_pass = false;   /* re-set all dynamic state after each vkCmdBeginRendering (Mali) */
+    bool reset_dynamic_per_pass = false;   /* re-set dynamic state per pass (Mali / Qualcomm proprietary) */
+    bool attachment_rebind = false;   /* dependencies even for unchanged attachment layouts (Qualcomm proprietary) */
     bool defer_attachment_transitions = false;
     uint32_t vendor = 0, device_id = 0, driver_id = 0, api = 0;
+    uint32_t requested_api = 0;   /* application contract; api is the effective physical capability */
     uint32_t max_push_descriptors = 0;
     VkDeviceSize min_uniform_offset = 256, min_storage_offset = 256, non_coherent_atom = 64;
     float timestamp_period = 1.0f, max_anisotropy = 1.0f;
@@ -134,13 +163,18 @@ public:
 
     /* Frames: one command buffer recorded by the render thread per submission. */
     static constexpr unsigned FRAMES = 3;
+    unsigned frame_slots() const;
+    unsigned frame_slot() const {return unsigned(serial()%frame_slots());}
     VkCommandBuffer cmd() { return frame().cmd; }
     /* Uploads from any thread, queued under upload_lock(): the render thread records them into the
      * frame's upload command buffer at the next submit, before cmd().  No two threads ever record
      * into one command pool (the PowerVR driver corrupted its heap when loader threads recorded
      * the upload buffer while the render thread recorded the frame from the same pool). */
-    void upload(std::function<void(VkCommandBuffer)> record);
+    void upload(std::function<void(VkCommandBuffer)> record, uint64_t bytes = 0);
+    void upload_reserve(uint64_t bytes); /* upload lock held; before allocating a staging slice */
     void upload_copy(VkBuffer src, VkBuffer dst, const VkBufferCopy& region);
+    /* Independent initial-image uploads: queue access shared with the presentation worker. */
+    void upload_immediate(VkCommandBuffer command, VkFence fence);
     std::unique_lock<std::mutex> upload_lock() { return std::unique_lock<std::mutex>(upload_mutex_); }
     /* vkWaitForFences without a timeout; retries waits a signal interrupted (Mali). */
     void wait_fence(VkFence fence, const char* what);
@@ -153,7 +187,14 @@ public:
     uint64_t serial() const { return serial_; }             /* serial of the commands being recorded */
     bool trace_submissions() const { return trace_submissions_; }
     uint64_t completed() const { return completed_.load(std::memory_order_acquire); }
-    void defer(std::function<void()> destroy);              /* runs after the current serial completed */
+    void defer(std::function<void()> destroy, uint64_t bytes = 0); /* current serial must complete */
+    void collect_garbage(); /* recording thread only; never frees current unsubmitted serial */
+    void request_scene_trim() { next_pool_recreate_=true; }
+    unsigned trim_scene_pools(); /* recording thread, after flushing/waiting the previous serial */
+    void trim_scene_memory(); /* upload lock held at the completed scene checkpoint */
+    uint64_t pending_garbage() const { return garbage_bytes_.load(std::memory_order_relaxed); }
+    void log_load(const char* reason);
+    bool recording_thread(bool claim = false);
     void poll();
     /* Completion marker (wiki note 24): every submission ends with a write of its serial into a small
      * host-visible buffer, so "is it done" is a memory read.  vkGetFenceStatus of Turnip on KGSL can
@@ -180,10 +221,13 @@ private:
         VkCommandBuffer cmd = VK_NULL_HANDLE, upload = VK_NULL_HANDLE;
         VkFence fence = VK_NULL_HANDLE;
         uint64_t serial = 0;
-        std::vector<std::function<void()>> garbage;
+        struct Garbage { std::function<void()> destroy; uint64_t bytes, serial; };
+        std::vector<Garbage> garbage;
     };
-    Frame& frame() { return frames_[serial_ % FRAMES]; }
+    Frame& frame() { return frames_[frame_slot()]; }
     void begin_frame();
+    void recreate_frame_pool(Frame& frame);
+    void retire_garbage(Frame& frame, uint64_t done);
     Frame frames_[FRAMES];
     struct UploadJob {
         VkBuffer src = VK_NULL_HANDLE, dst = VK_NULL_HANDLE;
@@ -191,6 +235,12 @@ private:
         std::function<void(VkCommandBuffer)> record;   /* or a buffer copy */
     };
     std::vector<UploadJob> uploads_;                   /* under upload_mutex_ */
+    void drain_uploads(); /* upload lock held; independent pool, never records frame().cmd */
+    uint64_t upload_bytes_ = 0;
+    std::atomic<uint64_t> garbage_bytes_{0}, garbage_count_{0}, upload_pending_{0}, upload_ring_{0};
+    std::atomic<uint64_t> submission_count_{0}, immediate_count_{0}, present_count_{0}, upload_drains_{0};
+    std::atomic<uintptr_t> recording_thread_{0};
+    bool next_pool_recreate_=false;
     struct Submission {
         VkCommandBuffer buffers[2]{};
         uint32_t count = 0;
@@ -210,7 +260,7 @@ private:
     std::condition_variable submissions_ready_;
     bool submission_stop_ = false;
     bool trace_submissions_ = false;
-    uint64_t serial_ = 1;
+    std::atomic<uint64_t> serial_{1};
     std::atomic<uint64_t> submitted_{0};
     std::atomic<uint64_t> completed_{0};
     void marker_init();

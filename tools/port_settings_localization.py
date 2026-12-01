@@ -1,6 +1,7 @@
 """Extend the game's existing UTF-16 localization tables without changing old strings."""
 import json
 import struct
+from generate_debug_commands import translations as developer_translations
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -12,9 +13,10 @@ TABLE_LANGUAGES = {845718737: 'de', 984815035: 'fa', 1017381045: 'ko',
 FAN_LANGUAGES = {'cs': ('Czech', 'Czech'), 'hu': ('Hungarian', 'Magyar')}
 LANGUAGES = set(TABLE_LANGUAGES.values()) | set(FAN_LANGUAGES)
 LABELS = ('RenderScale', 'OutputResolution', 'MobileEffects', 'ObjectHighlight',
-          'InterfaceScale', 'DeveloperMenu', 'TouchOffset', 'Upscaling', 'Bilinear', 'FrameLimit', 'FrameLimitAuto', 'GestureHelp', 'SwitchInterface',
+          'InterfaceScale', 'DeveloperMenu', 'Upscaling', 'Bilinear', 'FrameLimit', 'FrameLimitAuto', 'GestureHelp', 'SwitchInterface',
           'ModelDetail', 'ModelDetailAuto', 'ModelDetailFull', 'ModelDetailHigh', 'ModelDetailMedium', 'ModelDetailLow', 'ModelDetailLowest',
-          'BuildingModels', 'FreeBuilding')
+          'BuildingModels', 'FreeBuilding', 'Tessellation', 'TessellationWarning', 'TessellationConfirm', 'TessellationCancel',
+          'TextInputHint', 'TextInputCancel', 'TextInputOK')
 PREFIX = 'UI/Android/'
 PHOTO_PATH_KEY = 'UI/OtherPanels/PhotoMode/Screenshotpatch'
 PHOTO_HELP_KEY = 'UI/OtherPanels/PhotoMode/TooltipCamera'
@@ -23,15 +25,17 @@ PHOTO_HELP_KEY = 'UI/OtherPanels/PhotoMode/TooltipCamera'
 def translations():
     data = json.loads((ROOT / 'android/port-settings-localization.json').read_text(encoding='utf-8'))
     help_text = json.loads((ROOT / 'android/port-help-localization.json').read_text(encoding='utf-8'))
-    if set(data) != LANGUAGES or any(len(row) != 23 or not all(row) for row in data.values()):
+    if set(data) != LANGUAGES or any(len(row) != len(LABELS) or not all(row) for row in data.values()):
         raise ValueError('Incomplete port settings translations')
     if set(help_text) != set(data) or any(len(row) != 3 or not all(row) for row in help_text.values()):
         raise ValueError('Incomplete gesture help translations')
     result = {}
+    _, developer_words = developer_translations()
     for language, row in data.items():
-        values = dict(zip((PREFIX + key for key in LABELS), row[:9] + row[10:], strict=True))
-        values.update({PREFIX + 'Offset%d' % value: '%d %s' % (value, row[9]) for value in range(0, 129, 16)})
+        values = dict(zip((PREFIX + key for key in LABELS), row, strict=True))
         values[PREFIX + 'GestureHelpText'], values[PREFIX + 'GestureHelpClose'] = help_text[language][:2]
+        values.update({PREFIX + 'Debug/' + key: words[language]
+                       for key, words in developer_words.items()})
         result[language] = values
     return result
 

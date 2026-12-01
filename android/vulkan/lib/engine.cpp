@@ -18,6 +18,7 @@
  *   +3600 saved IA state
  */
 #include <cstring>
+#include <unordered_map>
 #include "context.h"
 #include "geometry.h"
 #include "pipeline.h"
@@ -35,6 +36,50 @@ constexpr uint64_t TOPOLOGY_TABLE = 0x1428A3F70ull;
 constexpr uint64_t SAMPLER_LOOKUP = 0x140F4AF20ull;   /* RenderingDevice: sampler state of a key (engine cache) */
 constexpr uint64_t BASE_FRAME_BEGIN = 0x140F4A0D0ull; /* RenderingDevice::BeginFrame (engine part) */
 constexpr uint64_t DEV_INIT_BASE = 0x140D88720ull;    /* RenderingDeviceDirectX11Base::Init (translated, cold) */
+
+struct FontTaskSource { uint64_t owner; uint32_t page; };
+std::mutex font_tasks_mutex;
+std::unordered_map<uint64_t, FontTaskSource> font_tasks;
+
+void font_texture_ctor(CPU* c) {
+    uint64_t task = c->rcx, owner = font_creation_owner;
+    uint32_t page = font_creation_page++;
+    host->original[RDVK_HOOK_FONT_TEXTURE_CTOR](c);
+    if (owner) {
+        std::lock_guard lock(font_tasks_mutex);
+        font_tasks[task] = {owner, page};
+    }
+}
+
+void font_texture_execute(CPU* c) {
+    // Resource tasks can be queued to another thread by 0x140E9E730. Carry identity
+    // by task object, never by dimensions or by assuming the creating thread runs COM.
+    FontTaskSource source{};
+    {
+        std::lock_guard lock(font_tasks_mutex);
+        auto i = font_tasks.find(c->rcx);
+        if (i != font_tasks.end()) { source = i->second; font_tasks.erase(i); }
+    }
+    uint64_t previous = font_creation_owner;
+    uint32_t page = font_creation_page;
+    font_creation_owner = source.owner; font_creation_page = source.page;
+    host->original[RDVK_HOOK_FONT_TEXTURE_EXECUTE](c);
+    font_creation_owner = previous; font_creation_page = page;
+}
+
+void font_texture_destroy(CPU* c) {
+    { std::lock_guard lock(font_tasks_mutex); font_tasks.erase(c->rcx); }
+    host->original[RDVK_HOOK_FONT_TEXTURE_DESTROY](c);
+}
+
+void font_realize(CPU* c) {
+    // Run the original body verbatim, with semantic identity propagated through COM creation.
+    uint64_t previous = font_creation_owner;
+    uint32_t page = font_creation_page;
+    font_creation_owner = c->rcx; font_creation_page = 0;
+    host->original[RDVK_HOOK_FONT_REALIZE](c);
+    font_creation_owner = previous; font_creation_page = page;
+}
 
 template <class T> T* object(uint64_t guest) { return guest ? static_cast<T*>(object_of(guest)) : nullptr; }
 Buffer* rd_buffer(uint64_t rd, unsigned offset) { return rd ? object<Buffer>(rd64(rd + offset)) : nullptr; }
@@ -82,7 +127,7 @@ void dev_init(CPU* c) {
     guest_call(c, DEV_INIT_BASE, dev);
     ret(c, 1);
 }
-void dev_frame_begin_query(CPU* c) { uint64_t r = guest_call(c, BASE_FRAME_BEGIN, c->rcx); ret(c, r); }
+void dev_frame_begin_query(CPU* c) { g_ctx.map_entry_checkpoint();uint64_t r = guest_call(c, BASE_FRAME_BEGIN, c->rcx); ret(c, r); }
 void dev_frame_end_query(CPU* c) {
     uint64_t dev = c->rcx;
     if (rd64(dev + 1120)) { float period = gpu.caps.timestamp_period * 1e-9f; wr<float>(dev + 680, period); }
@@ -220,6 +265,7 @@ void set_texture(CPU* c, uint64_t dev, uint32_t slot, uint64_t tex, uint16_t fla
     else if (flags & 0x80) { group = 2; mode = 5; }
     uint64_t entry = dev + 1232 + 32 * (uint64_t(slot) + 16 * group);
     uint64_t resource = tex ? rd64(tex + 32) : 0;
+    if (resource) bind_font(object<Texture>(resource)); // before the engine's same-resource cache
     bool same = rd64(entry + 8) == resource && rd16(entry + 16) == flags && int32_t(rd32(entry + 20)) == view &&
                 int32_t(rd32(entry + 24)) == key &&
                 !(tex && rd64(dev + 2768 + 8 * (uint64_t(slot) + 16 * mode)) != rd64(rd64(tex + 40)));
@@ -560,6 +606,10 @@ int native_init(rdvk_fn table[RDVK_HOOK_MAX]) {
         RDVK_NATIVE2(TEX_UPDATE_REGION, tex_update_region)
     }
     RDVK_NATIVE2(DEV_INIT, dev_init)
+    RDVK_NATIVE2(FONT_REALIZE, font_realize)
+    RDVK_NATIVE2(FONT_TEXTURE_CTOR, font_texture_ctor)
+    RDVK_NATIVE2(FONT_TEXTURE_EXECUTE, font_texture_execute)
+    RDVK_NATIVE2(FONT_TEXTURE_DESTROY, font_texture_destroy)
 #undef RDVK_NATIVE2
 
     unsigned n = 0;

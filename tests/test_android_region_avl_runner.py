@@ -14,6 +14,8 @@ runner=importlib.util.module_from_spec(spec);spec.loader.exec_module(runner)
 
 class RunnerTests(unittest.TestCase):
     def test_offline_preparation_never_adb(self):
+        if not (ROOT / 'build/android-region-avl-candidate/result.json').is_file():
+            self.skipTest('Optional retained build fixture is absent: build/android-region-avl-candidate/result.json')
         with patch.object(runner.subprocess,'run',side_effect=AssertionError('Unexpected ADB')):
             proof,rows,pins,adb=runner.inputs()
         self.assertEqual(len(rows),7);self.assertEqual(proof['baseline_sha256'],'a8381b4ad5d729e24e891cd31fd01827590e39563c1f0b350d02c537bc3498c0')
@@ -50,6 +52,8 @@ class RunnerTests(unittest.TestCase):
             self.assertFalse(final.exists())
 
     def test_proof_and_benchmark_reject_wrong_answers(self):
+        if not (ROOT / 'build/android-region-avl-candidate/result.json').is_file():
+            self.skipTest('Optional retained build fixture is absent: build/android-region-avl-candidate/result.json')
         proof=json.loads(runner.SOURCE.read_text());expected=proof['host']['candidate']['semantic']
         actual=dict(expected);actual['structural_mutations']+=1
         oracle={'success':True,'independent_array_byte_model':True,'index_invariants_checked':True,

@@ -7,7 +7,8 @@
 
 The source/object list comes from build/fast/runtime-inputs.json, seeded once
 from the last accepted link response file. Host C files are compiled one by
-one (cached by content and flags), then everything is linked by clang/lld.
+one (cached by compiler, content and flags). The default runtime uses the native
+Vulkan release hooks, native library replacements and atomic side-tree overlays.
 """
 import argparse
 import concurrent.futures
@@ -34,8 +35,10 @@ CLANG = BIN / 'clang.exe'
 BASE_APK = ROOT / 'build/fast/base.apk'
 MACHINE = json.loads((Path.home() / '.agents/skills/adapt-arm32-game/machine_config.json').read_text())
 JAVA = Path(MACHINE['java_exe'])
-BUILD_TOOLS = Path(MACHINE['project_root']) / 'tools/android/sdk/build-tools' / MACHINE['build_tools_version']
+BUILD_TOOLS = SDK / 'build-tools' / '37.0.0'
 SIGNER = Path(MACHINE['signer']['dir'])
+APKSIGNER = BUILD_TOOLS / 'lib/apksigner.jar'
+COMPILER_ID = hashlib.sha256(CLANG.read_bytes()).hexdigest()
 INPUTS = FAST / 'runtime-inputs.json'
 FASTLIFT = ROOT / 'build/fastlift'
 # Optional Mesa Turnip provider (selected in the shared launcher): adrenotools + hooks from
@@ -43,7 +46,7 @@ FASTLIFT = ROOT / 'build/fastlift'
 GPU_RUNTIME = ROOT / 'build/gpu-runtime/runtime'
 GPU_LIBS = ('libadrenotools.so', 'libhook_impl.so', 'libmain_hook.so', 'libfile_redirect_hook.so', 'libgsl_alloc_hook.so')
 TURNIP_SHA256 = '1d80dfa019659b008e4669311db5b1e4a02af59ff1d5458a98e2f5fe18ed013b'
-QA_ONLY_LIBRARIES = {'libVkLayer_khronos_validation.so'}
+QA_ONLY_LIBRARIES = {'libVkLayer_khronos_validation.so', 'libdxvk_d3d11.so', 'libdxvk_dxgi.so', 'libfrostpunk_fsr3.so'}
 
 COMPILE_FLAGS = ['--target=aarch64-linux-android30', '-O2', '-std=c11', '-fPIC', *android_native_payload.COMPILE_FLAGS, '-DFROSTPUNK_ANDROID_LIBRARY=1',
                  '-fno-strict-aliasing', '-fwrapv', '-ffp-contract=off', '-fno-math-errno', '-g0',
@@ -96,7 +99,7 @@ def header_digest():
 
 def compile_one(source, flags, headers):
     src = ROOT / source
-    key = hashlib.sha256((sha(src) + json.dumps(flags) + headers).encode()).hexdigest()[:20]
+    key = hashlib.sha256((COMPILER_ID + sha(src) + json.dumps(flags) + headers).encode()).hexdigest()[:20]
     obj = FAST / 'obj' / (Path(source).stem + '-' + key + '.o')
     if obj.exists():
         return obj, False
@@ -156,10 +159,13 @@ def production_game_objects(rows):
 # The release link compiles these on top of runtime-inputs. The fastlift objects
 # call the LOD wrapper, which lives only in mobile_lod.c. thread_placement.c is the
 # same extra host file the release runtime carries.
-RELEASE_HOST = ['android/host/mobile_lod.c', 'android/host/thread_placement.c']
+RELEASE_HOST = ['android/host/mobile_lod.c', 'android/host/thread_placement.c', 'android/host/debug_commands.c']
 
 
 def build_runtime(extra, objects_override=None):
+    if objects_override is None:
+        import build_fast_native
+        return build_fast_native.build(extra)
     data = seed_inputs()
     flags = COMPILE_FLAGS + extra
     headers = header_digest()
@@ -167,7 +173,7 @@ def build_runtime(extra, objects_override=None):
     for item in RELEASE_HOST:
         if item not in sources:
             sources.append(item)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count()) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=int(os.environ.get('FROSTPUNK_JOBS', min(3, os.cpu_count() or 1)))) as pool:
         results = list(pool.map(lambda s: compile_one(s, flags, headers), sources))
     rebuilt = [str(o.name) for o, fresh in results if fresh]
     objects = [str(o) for o, _ in results]
@@ -189,7 +195,7 @@ def build_runtime(extra, objects_override=None):
 def build_dex():
     """Java exactly as tools/build_android_game.py compiles it (same package and status-text edits)."""
     package = 'com.frostpunk.staticrecomp'
-    platform = SDK / 'platforms/android-37.0/android.jar'
+    platform = SDK / 'platforms/android-37.2/android.jar'
     work = FAST / 'java'
     shutil.rmtree(work, ignore_errors=True)
     (work / 'src').mkdir(parents=True)
@@ -231,7 +237,7 @@ def build_dex():
     profile_source.write_text((ROOT / 'android/app/PortProfile.java').read_text(encoding='utf-8')
                               .replace('com.frostpunk.staticrecomp.probe', package), encoding='utf-8')
     sources.append(profile_source)
-    for name in ('GameWatchActivity', 'CrashReport'):
+    for name in ('GameWatchActivity', 'CrashReport', 'TextInputDialog', 'DebugCommands'):
         target = work / ('src/%s.java' % name)
         target.write_text((ROOT / ('android/app/%s.java' % name)).read_text(encoding='utf-8')
                           .replace('com.frostpunk.staticrecomp.probe', package), encoding='utf-8')
@@ -249,16 +255,16 @@ def build_dex():
 
 def build_app():
     """libfrostpunk_app.so with the CMake configuration of tools/build_android_game.py (system provider build)."""
-    cmake = SDK / 'cmake/3.22.1/bin/cmake.exe'
+    cmake = SDK / 'cmake/4.1.2/bin/cmake.exe'
     native = ROOT / 'build/app-game/native'  # same directory as build_android_game.py: the path is in the DWARF comp_dir
-    subprocess.run([str(cmake), '-S', str(ROOT / 'android/app'), '-B', str(native), '-G', 'Ninja',
+    subprocess.run([str(cmake), '--fresh', '-S', str(ROOT / 'android/app'), '-B', str(native), '-G', 'Ninja',
                     '-DCMAKE_MAKE_PROGRAM=' + str(cmake.parent / 'ninja.exe'),
                     '-DCMAKE_TOOLCHAIN_FILE=' + str(NDK / 'build/cmake/android.toolchain.cmake'),
                     '-DANDROID_ABI=arm64-v8a', '-DANDROID_PLATFORM=android-30', '-DANDROID_STL=c++_static',
                     '-DCMAKE_BUILD_TYPE=Release', '-DGPU_RUNTIME=' + (ROOT / 'build/gpu-runtime/runtime').as_posix(),
                     '-DFP_GAME_RUNTIME=ON', '-DFP_DXVK_FIXTURE=OFF', '-DFP_NATIVE_PRESENT=OFF', '-DFP_GPU_SYSTEM=ON',
                     '-DFP_ORIGINAL_EXE_SHA256=' + CONFIG['original_exe_sha256']], check=True, capture_output=True)
-    p = subprocess.run([str(cmake), '--build', str(native), '--parallel', '4'], capture_output=True, text=True)
+    p = subprocess.run([str(cmake), '--build', str(native), '--parallel', os.environ.get('FROSTPUNK_JOBS', '3')], capture_output=True, text=True)
     if p.returncode:
         raise RuntimeError('app build failed:\n' + p.stdout[-8000:] + p.stderr[-8000:])
     out = FAST / 'lib/libfrostpunk_app.so'
@@ -274,26 +280,17 @@ def build_apk(base):
     unsigned = work / 'unsigned.apk'
     replaced = {}
     libs = {p.name: p for p in (FAST / 'lib').glob('*.so') if p.name not in QA_ONLY_LIBRARIES and p.name != 'libfrostpunk_turnip.so'}
-    fsr3 = ROOT / 'build/fsr3-android-sdk/libfrostpunk_fsr3.so'
-    if not fsr3.exists():
-        raise RuntimeError('optional FSR 3 module missing; run tools/build_fsr3.py')
-    libs[fsr3.name] = fsr3
     # build/fast/assets/<name> replaces assets/<name> (game-inputs.tsv from prepare_android_port_settings_asset.py).
     assets = {p.name: p for p in (FAST / 'assets').glob('*') if p.is_file()}
     if sha(GPU_RUNTIME / 'vulkan.ad07xx.so') != TURNIP_SHA256:
         raise RuntimeError('pinned Turnip driver missing or changed; run tools/build_gpu_runtime.py')
     extra = {'lib/arm64-v8a/' + name: (GPU_RUNTIME / name, zipfile.ZIP_STORED) for name in GPU_LIBS}
-    extra['lib/arm64-v8a/libpurple_turnip.so'] = (GPU_RUNTIME / 'vulkan.ad07xx.so', zipfile.ZIP_STORED)
+    extra['lib/arm64-v8a/libpurple_turnip.so'] = (GPU_RUNTIME / 'vulkan.ad07xx.so', zipfile.ZIP_DEFLATED)
     extra.update({'assets/' + p.relative_to(FAST / 'assets').as_posix(): (p, zipfile.ZIP_DEFLATED)
                   for p in (FAST / 'assets').rglob('*') if p.is_file() and p.relative_to(FAST / 'assets').parts[0] != 'turnip'})
     extra.update({'assets/licenses/' + p.name: (p, zipfile.ZIP_DEFLATED) for p in (GPU_RUNTIME / 'licenses').iterdir()})
     extra['assets/licenses/Turnip-origin.json'] = (ROOT / 'reference/turnip-android/provenance.json', zipfile.ZIP_DEFLATED)
     extra['assets/licenses/FSR1.txt'] = (ROOT / 'reference/fsr1/license.txt', zipfile.ZIP_DEFLATED)
-    extra['assets/licenses/FSR3.txt'] = (ROOT / 'reference/fsr3-android/LICENSE.txt', zipfile.ZIP_DEFLATED)
-    extra['assets/licenses/FSR3-SDK.txt'] = (ROOT / 'reference/fsr3-android/sdk/LICENSE.txt', zipfile.ZIP_DEFLATED)
-    public_fsr3 = work / 'FSR3-origin.json'
-    public_fsr3.write_text(json.dumps(public_metadata.fsr3_contract(json.loads((ROOT / 'build/fsr3-android-sdk/build.json').read_text())),indent=2)+'\n')
-    extra['assets/licenses/FSR3-origin.json'] = (public_fsr3,zipfile.ZIP_DEFLATED)
     extra['assets/licenses/stb.txt'] = (ROOT / 'reference/goldberg/stb/LICENCE', zipfile.ZIP_DEFLATED)
     public_game = work / 'game-data-contract.json'
     game_input = assets.get('game-data-contract.json')
@@ -315,16 +312,22 @@ def build_apk(base):
                     path.parent.mkdir(exist_ok=True)
                     path.write_bytes(source.read(info))
                     libs[name] = path
-    libs.update({Path(name).name: path for name, (path, _) in extra.items() if name.startswith('lib/arm64-v8a/')})
-    extra = {name: item for name, item in extra.items() if not name.startswith('lib/arm64-v8a/')}
+    libs.update({Path(name).name: path for name, (path, _) in extra.items()
+                 if name.startswith('lib/arm64-v8a/') and Path(name).name != 'libpurple_turnip.so'})
+    # Keep the pinned third-party drivers byte-identical, as the release builder does.
+    extra = {name: item for name, item in extra.items()
+             if not name.startswith('lib/arm64-v8a/') or Path(name).name == 'libpurple_turnip.so'}
+    import android_release
+    extra.update(android_release.panvk_payload())
+    import build_shaderlib
     native_entries, native_report = android_native_payload.prepare(libs, BIN, FAST / 'native-apk')
     extra.update(native_entries)
     (FAST / 'native-packaging.json').write_text(json.dumps(native_report, indent=2) + '\n')
     resources = zipfile.ZipFile(FAST / 'launcher/resources.apk')
     with zipfile.ZipFile(base) as src, zipfile.ZipFile(unsigned, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=9) as dst, resources:
         for info in src.infolist():
-            if (info.filename.startswith(('META-INF/', 'assets/turnip/', 'assets/native/'))
-                    or info.filename in ('lib/arm64-v8a/libfrostpunk_turnip.so',
+            if (info.filename in ('assets/' + build_shaderlib.ASSET, 'assets/' + getattr(build_shaderlib, 'COMPAT_ASSET', build_shaderlib.ASSET)) or info.filename.startswith(('META-INF/', 'assets/turnip/', 'assets/native/'))
+                    or info.filename in ('assets/licenses/FSR3.txt', 'assets/licenses/FSR3-SDK.txt', 'assets/licenses/FSR3-origin.json', 'lib/arm64-v8a/libfrostpunk_turnip.so',
                         'assets/licenses/Turnip-SM8250-origin.json', 'assets/licenses/Turnip-SM8250-LICENSE-NOTE.txt')
                     or info.filename == 'lib/arm64-v8a/libfrostpunk_runtime.so'
                     or info.filename.startswith('lib/arm64-v8a/') and Path(info.filename).name in QA_ONLY_LIBRARIES):
@@ -341,6 +344,7 @@ def build_apk(base):
                 replaced[info.filename] = sha(path)
             else:
                 dst.writestr(info, src.read(info.filename), compress_type=info.compress_type)
+        build_shaderlib.add_to_apk(dst)
         for name, (path, compress) in sorted(extra.items()):
             dst.write(path, name, compress_type=compress)
             replaced[name] = sha(path)
@@ -350,10 +354,10 @@ def build_apk(base):
     aligned = work / 'aligned.apk'
     subprocess.run([str(BUILD_TOOLS / 'zipalign.exe'), '-P', '16', '-f', '4', str(unsigned), str(aligned)], check=True)
     apk = FAST / 'Frostpunk.apk'
-    subprocess.run([str(JAVA), '-jar', str(SIGNER / MACHINE['signer']['apksigner']), 'sign',
+    subprocess.run([str(JAVA), '-jar', str(APKSIGNER), 'sign',
                     '--key', str(SIGNER / MACHINE['signer']['key']), '--cert', str(SIGNER / MACHINE['signer']['cert']),
                     '--out', str(apk), str(aligned)], check=True)
-    subprocess.run([str(JAVA), '-jar', str(SIGNER / MACHINE['signer']['apksigner']), 'verify', str(apk)], check=True)
+    subprocess.run([str(JAVA), '-jar', str(APKSIGNER), 'verify', str(apk)], check=True)
     subprocess.run([str(BUILD_TOOLS / 'zipalign.exe'), '-c', '-P', '16', '4', str(apk)], check=True)
     shutil.rmtree(work, ignore_errors=True)
     print(json.dumps(dict(apk=str(apk), sha256=sha(apk), replaced=replaced)))

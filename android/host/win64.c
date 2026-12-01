@@ -1,5 +1,6 @@
 /* Native Win64 HLE. Guest pointers are data; every CPU call uses static dispatch. */
 #define _GNU_SOURCE
+#include "port_settings.h"
 #include "perf_counters.h"
 #include "win64.h"
 #include "port_adpf.h"
@@ -42,6 +43,9 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdatomic.h>
+#ifdef __ANDROID__
+#include <malloc.h>
+#endif
 #include <strings.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
@@ -86,6 +90,7 @@ static module modules[MODULE_CAPACITY];
 static size_t module_count, export_count;
 static export_entry exports[EXPORT_CAPACITY];
 static uint64_t image_base;
+static size_t main_image_bytes;
 static struct { uint64_t base; size_t bytes; } images[MODULE_CAPACITY];
 static size_t image_count;
 static pthread_mutex_t metadata_mutex;
@@ -742,8 +747,63 @@ static void forget_allocation(allocation *a) {
  * block. Lookups need no global index or lock; mapped Virtual* memory keeps
  * the allocation list above. */
 #define HEAP_MAGIC UINT32_C(0x46504831)
+static atomic_uint_fast64_t heap_live_bytes,heap_peak_bytes;
+#include "heap_memory_capture.inc"
+static void heap_memory_note(void) {
+#ifdef __ANDROID__
+    int saved_errno=errno;
+    static atomic_int mode;
+    int enabled=atomic_load_explicit(&mode,memory_order_relaxed);
+    if(!enabled){char value[PROP_VALUE_MAX]={0};__system_property_get("debug.fp.game_memstats",value);enabled=!strcmp(value,"1")?2:1;atomic_store_explicit(&mode,enabled,memory_order_relaxed);}
+    if(enabled!=2){errno=saved_errno;return;}
+    struct timespec ts;clock_gettime(CLOCK_MONOTONIC,&ts);
+    uint64_t now=(uint64_t)ts.tv_sec*1000000000u+ts.tv_nsec;
+    static atomic_uint_fast64_t last;uint_fast64_t old=atomic_load_explicit(&last,memory_order_relaxed);
+    if(now-old<200000000u||!atomic_compare_exchange_strong_explicit(&last,&old,now,memory_order_relaxed,memory_order_relaxed)){errno=saved_errno;return;}
+    struct mallinfo2 info=mallinfo2();
+    fprintf(stderr,"FP_GAME_HEAP t_ns=%llu live_kb=%llu peak_kb=%llu process_arena_alloc_kb=%llu process_mmap_kb=%llu\n",
+        (unsigned long long)now,(unsigned long long)(atomic_load_explicit(&heap_live_bytes,memory_order_relaxed)>>10),
+        (unsigned long long)(atomic_load_explicit(&heap_peak_bytes,memory_order_relaxed)>>10),
+        (unsigned long long)(info.uordblks>>10),(unsigned long long)(info.hblkhd>>10));
+    fflush(stderr);
+    errno=saved_errno;
+#endif
+}
 typedef struct { uint64_t size; uint32_t magic; uint16_t offset; uint8_t aligned,heap; } heap_header;
 _Static_assert(sizeof(heap_header)==16,"heap header size");
+
+/* Failure-only reads: a corrupt or already unmapped pointer must not replace
+ * the useful exit-73 diagnostic with a host SIGSEGV. */
+static int heap_failure_read(uint64_t address,void *out,size_t bytes) {
+    /* write() asks the kernel to copy from the suspect address and returns
+     * EFAULT on an invalid range. Both records fit in an empty pipe. */
+    int fds[2];
+    if(pipe(fds)!=0)return 0;
+    int ok=write(fds[1],(const void *)(uintptr_t)address,bytes)==(ssize_t)bytes &&
+           read(fds[0],out,bytes)==(ssize_t)bytes;
+    close(fds[0]);
+    close(fds[1]);
+    return ok;
+}
+static _Noreturn void heap_invalid(CPU *c,const char *operation,uint64_t p) {
+    heap_header h={0};uint64_t ret=0;
+    int readable=p>=sizeof(h)&&heap_failure_read(p-sizeof(h),&h,sizeof(h));
+    int caller=c&&heap_failure_read(c->rsp,&ret,sizeof(ret));
+    /* Lifted CALLs push original PE addresses; native callbacks may carry a
+     * relocated image address instead. Do not relocate an original twice. */
+    const uint64_t preferred=UINT64_C(0x140000000);
+    uint64_t original=0;
+    if(caller&&ret>=preferred&&ret-preferred<main_image_bytes)original=ret;
+    else if(caller&&ret>=image_base&&ret-image_base<main_image_bytes)
+        original=preferred+(ret-image_base);
+    const char *kind=!readable?"unreadable":h.magic!=HEAP_MAGIC?"unknown-or-freed":
+        h.heap?"HeapAlloc":h.aligned?"_aligned_malloc":"malloc/HLE";
+    invalid("%s pointer=0x%" PRIx64 " return=0x%" PRIx64 " original=0x%" PRIx64
+        " caller_rva=0x%" PRIx64 " caller_readable=%d header_readable=%d magic=0x%08x"
+        " aligned=%u heap=%u kind=%s size=%" PRIu64 " offset=%u",
+        operation,p,ret,original,original?original-preferred:0,
+        caller,readable,h.magic,h.aligned,h.heap,kind,h.size,h.offset);
+}
 
 static heap_header *heap_block(uint64_t p) {
     if (!p || (p&15)) return NULL;
@@ -752,6 +812,7 @@ static heap_header *heap_block(uint64_t p) {
 }
 
 static uint64_t heap_allocate(size_t bytes,size_t alignment,int zero) {
+    fp_memory_capture_start();
     size_t count=bytes?bytes:1,align=alignment>16?alignment:16;
     if (align>32768) invalid("unsupported allocation alignment=%zu",alignment);
     if (count>SIZE_MAX-align-32) return 0;
@@ -762,6 +823,11 @@ static uint64_t heap_allocate(size_t bytes,size_t alignment,int zero) {
     heap_header *h=(heap_header *)(p-16);
     h->size=count; h->magic=HEAP_MAGIC; h->offset=(uint16_t)(p-(uintptr_t)raw);
     h->aligned=alignment!=0; h->heap=0;
+    fp_heap_record_change((uint64_t)p,count,1);
+    uint_fast64_t live=atomic_fetch_add_explicit(&heap_live_bytes,count,memory_order_relaxed)+count;
+    uint_fast64_t peak=atomic_load_explicit(&heap_peak_bytes,memory_order_relaxed);
+    while(live>peak&&!atomic_compare_exchange_weak_explicit(&heap_peak_bytes,&peak,live,memory_order_relaxed,memory_order_relaxed)){}
+    if(count>=((size_t)16<<20))heap_memory_note();
     return (uint64_t)p;
 }
 
@@ -771,13 +837,19 @@ uint64_t win64_alloc(size_t n, int zero) {
     return p;
 }
 
-void win64_free(uint64_t p) {
+static void heap_free(CPU *c,uint64_t p) {
     if (!p) return;
     heap_header *h=heap_block(p);
-    if (!h) invalid("invalid native HLE allocation free address=0x%" PRIx64,p);
+    if (!h) heap_invalid(c,"invalid native HLE allocation free",p);
+    size_t bytes=h->size;
+    fp_heap_record_change(p,bytes,0);
+    atomic_fetch_sub_explicit(&heap_live_bytes,bytes,memory_order_relaxed);
     h->magic=0;
     free((unsigned char *)(uintptr_t)p-h->offset);
+    if(bytes>=((size_t)16<<20))heap_memory_note();
 }
+
+void win64_free(uint64_t p) { heap_free(NULL,p); }
 
 uint64_t win64_argument(CPU *c,unsigned i) {
     switch (i) { case 0: return c->rcx; case 1: return c->rdx; case 2: return c->r8; case 3: return c->r9; default: break; }
@@ -794,33 +866,33 @@ static uint64_t crt_allocate(size_t bytes,size_t alignment) {
     return p;
 }
 
-static uint64_t crt_resize(uint64_t old_address,size_t bytes,size_t alignment) {
+static uint64_t crt_resize(CPU *c,uint64_t old_address,size_t bytes,size_t alignment) {
     heap_header *old=old_address?heap_block(old_address):NULL;
-    if (old_address && (!old || old->heap || (!!old->aligned)!=(!!alignment))) invalid("invalid CRT reallocation");
+    if (old_address && (!old || old->heap || (!!old->aligned)!=(!!alignment))) heap_invalid(c,"invalid CRT reallocation",old_address);
     if (old_address && !bytes) { win64_free(old_address); return 0; }
     uint64_t replacement=crt_allocate(bytes,alignment); if (!replacement) return 0;
     if (old) { memcpy((void *)(uintptr_t)replacement,(const void *)(uintptr_t)old_address,old->size<bytes?old->size:bytes); win64_free(old_address); }
     return replacement;
 }
 
-static int fast_malloc(CPU *c) { c->rax=win64_alloc((size_t)c->rcx,0); if (!c->rax) crt_errno=12; return 1; }
+static int fast_malloc(CPU *c) { uint64_t owner=fp_heap_caller_enter(c);c->rax=win64_alloc((size_t)c->rcx,0);fp_heap_caller_leave(owner); if (!c->rax) crt_errno=12; return 1; }
 static int fast_calloc(CPU *c) {
     uint64_t a=c->rcx,b=c->rdx;
     if (b && a>SIZE_MAX/b) { crt_errno=12; c->rax=0; return 1; }
-    c->rax=win64_alloc((size_t)(a*b),1); if (!c->rax) crt_errno=12; return 1;
+    uint64_t owner=fp_heap_caller_enter(c);c->rax=win64_alloc((size_t)(a*b),1);fp_heap_caller_leave(owner); if (!c->rax) crt_errno=12; return 1;
 }
-static int fast_free(CPU *c) { win64_free(c->rcx); return 1; }
-static int fast_realloc(CPU *c) { c->rax=crt_resize(c->rcx,(size_t)c->rdx,0); return 1; }
+static int fast_free(CPU *c) { heap_free(c,c->rcx); return 1; }
+static int fast_realloc(CPU *c) { uint64_t owner=fp_heap_caller_enter(c);c->rax=crt_resize(c,c->rcx,(size_t)c->rdx,0);fp_heap_caller_leave(owner); return 1; }
 static int fast_aligned_malloc(CPU *c) {
     if (!c->rdx) invalid("zero _aligned_malloc alignment");
-    c->rax=crt_allocate((size_t)c->rcx,(size_t)c->rdx); return 1;
+    uint64_t owner=fp_heap_caller_enter(c);c->rax=crt_allocate((size_t)c->rcx,(size_t)c->rdx);fp_heap_caller_leave(owner); return 1;
 }
 static int fast_aligned_realloc(CPU *c) {
     uint64_t d=c->r8; if (!d || (d&(d-1))) invalid("invalid _aligned_realloc alignment");
-    c->rax=crt_resize(c->rcx,(size_t)c->rdx,(size_t)d); return 1;
+    uint64_t owner=fp_heap_caller_enter(c);c->rax=crt_resize(c,c->rcx,(size_t)c->rdx,(size_t)d);fp_heap_caller_leave(owner); return 1;
 }
 static int fast_aligned_free(CPU *c) {
-    if (c->rcx) { heap_header *h=heap_block(c->rcx); if (!h || !h->aligned) invalid("invalid _aligned_free"); win64_free(c->rcx); }
+    if (c->rcx) { heap_header *h=heap_block(c->rcx); if (!h || !h->aligned) heap_invalid(c,"invalid _aligned_free",c->rcx); win64_free(c->rcx); }
     return 1;
 }
 static int (*heap_fast_import(const char *name))(CPU *) {
@@ -1186,20 +1258,17 @@ static int execute(CPU *c,const char *dll,const char *name) {
         if (!strcmp(name,"fegetround")) { c->rax=((c->mxcsr>>13)&3u)<<8; return 1; }
         if (!strcmp(name,"malloc")) return fast_malloc(c);
         if (!strcmp(name,"calloc")) return fast_calloc(c);
-        if (!strcmp(name,"realloc")) { c->rax=crt_resize(a,(size_t)b,0); return 1; }
+        if (!strcmp(name,"realloc")) { c->rax=crt_resize(c,a,(size_t)b,0); return 1; }
         if (!strcmp(name,"_aligned_malloc")) {
             if (!b) invalid("zero _aligned_malloc alignment");
             c->rax=crt_allocate((size_t)a,(size_t)b); return 1;
         }
         if (!strcmp(name,"_aligned_realloc")) {
             if (!d || (d&(d-1))) invalid("invalid _aligned_realloc alignment");
-            c->rax=crt_resize(a,(size_t)b,(size_t)d); return 1;
+            c->rax=crt_resize(c,a,(size_t)b,(size_t)d); return 1;
         }
         if (!strcmp(name,"_aligned_free")) return fast_aligned_free(c);
-        if (!strcmp(name,"free")) {
-            win64_free(a);
-            return 1;
-        }
+        if (!strcmp(name,"free")) return fast_free(c);
         if (!strcmp(name,"memcpy") || !strcmp(name,"memmove")) {
             memmove(win64_pointer(a,(size_t)d,1),win64_pointer(b,(size_t)d,0),(size_t)d); c->rax=a; return 1;
         }
@@ -1468,7 +1537,7 @@ static void import_verify(CPU *c,import_entry *e,const char *dll,const char *nam
     if (!(n%100000)) fprintf(stderr,"IMPORT_VERIFY calls=%" PRIu64 " mismatches=%" PRIu64 "\n",n,atomic_load(&mismatches));
 }
 
-int win64_dispatch_import(CPU *c, const char *dll, const char *name) {
+static int win64_dispatch_import_impl(CPU *c, const char *dll, const char *name) {
     FP_PERF_IMPORT_NAME(dll,name);
     import_entry *e=import_slot(dll,name);
 #ifdef FP_IMPORT_AUDIT
@@ -1496,6 +1565,10 @@ int win64_dispatch_import(CPU *c, const char *dll, const char *name) {
         atomic_store_explicit(&e->ready,1,memory_order_release);
     }
     return result;
+}
+
+int win64_dispatch_import(CPU *c, const char *dll, const char *name) {
+    uint64_t owner=fp_heap_caller_enter(c);int result=win64_dispatch_import_impl(c,dll,name);fp_heap_caller_leave(owner);return result;
 }
 
 /* Direct handler of an import that was already dispatched once (NULL when it has none): lets
@@ -1560,22 +1633,23 @@ void win64_init(uint64_t image,size_t image_bytes,uint64_t stack,size_t stack_by
         }
     }
     {
-        /* Adreno 650 / Turnip (2026-11-06): KGSL "GPU hang detected ... TIMEOUTFAULT" with the
-         * engine's terrain/water/shadow tessellation, about once per 1-3 min in the city with GMEM
-         * rendering and once per ~45 min with system-memory rendering; KGSL's recovery then hit a
-         * freed command buffer and the device was lost. With the engine's own -disableTessellation
-         * no hang was seen, and at phone resolutions the picture is practically unchanged (mean
-         * difference < 0.5/255). debug.fp.turnip_tessellation=1 keeps tessellation for tests. */
+        /* Pixel 8 GiB / PanVK: world-map tessellation scratch causes LOW_MEMORY (Q33).
+         * Turnip: terrain/water/shadow tessellation causes GPU hangs. Row 34 opts in
+         * after a localized warning; driver debug properties still force it on. */
         const char *driver=getenv("FROSTPUNK_VULKAN_DRIVER");char keep[PROP_VALUE_MAX]={0};
+        int affected=driver&&(!strcmp(driver,"turnip")||!strcmp(driver,"panvk"));
+        const char *property=driver&&!strcmp(driver,"turnip")?"debug.fp.turnip_tessellation":"debug.fp.panvk_tessellation";
+        int forced=affected&&__system_property_get(property,keep)>0&&!strcmp(keep,"1");
+        uint32_t row=fp_port_setting_get(FP_SETTING_TESSELLATION);
         static const char flag[]=" -disableTessellation";
-        if(driver&&!strcmp(driver,"turnip")&&!(__system_property_get("debug.fp.turnip_tessellation",keep)>0&&keep[0]=='1')
-           &&!strstr(full_command_line,"-disableTessellation")
+        if(affected&&!row&&!forced&&!strstr(full_command_line,"-disableTessellation")
            &&strlen(command_line)+sizeof(flag)<sizeof(command_line)&&strlen(full_command_line)+sizeof(flag)<sizeof(full_command_line)){
             strcat(command_line,flag);strcat(full_command_line,flag);
-            fprintf(stderr,"FROSTPUNK_TURNIP_TESSELLATION disabled=1\n");
         }
+        fprintf(stderr,"FP_TESSELLATION row=%u driver=%s forced=%d flag=%d\n",row,driver?driver:"system",forced,
+                strstr(full_command_line,"-disableTessellation")!=NULL);
     }
-    image_base=image; win64_region_add(image,image_bytes,1); win64_region_add(stack,stack_bytes,1); win64_image_add(image,image_bytes);
+    image_base=image; main_image_bytes=image_bytes; win64_region_add(image,image_bytes,1); win64_region_add(stack,stack_bytes,1); win64_image_add(image,image_bytes);
     module_add("kernel32.dll",1); module_add("kernelbase.dll",1); module_add("ntdll.dll",1); module_add("user32.dll",1);
     module_add("gdi32.dll",1);
     module_add("ole32.dll",1);

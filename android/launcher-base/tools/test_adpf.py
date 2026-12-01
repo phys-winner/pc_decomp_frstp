@@ -11,7 +11,7 @@ import unittest
 import re
 
 ROOT = Path(__file__).resolve().parents[1]
-NDK = Path(os.environ.get('ANDROID_NDK', Path.home() / 'AppData/Local/Android/Sdk/ndk/27.2.12479018'))
+NDK = Path(os.environ.get('ANDROID_NDK', Path.home() / 'AppData/Local/Android/Sdk/ndk/30.0.16248370'))
 CLANG = NDK / 'toolchains/llvm/prebuilt/windows-x86_64/bin/clang.exe'
 HARNESS = r'''
 #include <stdint.h>

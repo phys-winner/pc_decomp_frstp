@@ -19,6 +19,7 @@
 #include <unistd.h>
 #include "rdvk_abi.h"
 #include "win64.h"
+#include "sound_pool_trim.h"
 #include "../launcher-base/native/replacements/renderer_failure.h"
 
 /* Generated with the stubs (tools/build_rdvk.py hooks). */
@@ -52,6 +53,16 @@ static rdvk_fn host_static_target(uint64_t va) { return frostpunk_static_target(
 static void host_dispatch(CPU *c, uint64_t va) { dispatch(c, va); }
 static void host_frame_pace(void) { if (frostpunk_android_frame_pace) frostpunk_android_frame_pace(); }
 static void host_present_result(int32_t result) { frostpunk_render_present_result(result); }
+static void host_sound_pool_trim(void) {
+    // The global pool/vtable belong to this pinned EXE. Do not reinterpret arbitrary heaps.
+    const uint64_t pool=UINT64_C(0x142B3BA80);
+    if(fp_sound_u64(pool)!=UINT64_C(0x141D98C28)) {
+        fprintf(stderr,"FP_SOUND_POOL_TRIM status=unavailable pages_released=0\n");return;
+    }
+    char value[PROP_VALUE_MAX]={0};
+    __system_property_get("debug.fp.sound_pool_trim",value);
+    fp_sound_pool_trim(pool,strcmp(value,"0")!=0);
+}
 
 /* The older launcher toggle is also accepted by the runtime-only development APK recipe. */
 static int wanted(void) {
@@ -137,6 +148,7 @@ __attribute__((constructor)) static void rdvk_select(void) {
     host.mobile_graphics_pc = frostpunk_mobile_graphics_pc;
     host.geometry_detail = frostpunk_geometry_detail_level;
     host.object_highlight = frostpunk_dxvk_object_highlight;
+    host.sound_pool_trim = host_sound_pool_trim;
     rdvk_fn table[RDVK_HOOK_MAX] = {0};
     if (!candidate->init(&host, table)) {
         fprintf(stderr, "RDVK_DECLINED library=%s; this build has no other renderer\n", where);

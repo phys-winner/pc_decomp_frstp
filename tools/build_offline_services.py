@@ -123,7 +123,7 @@ def main():
     config = json.loads((ROOT / "port.json").read_text())
     sdk = Path(config["android_sdk"])
     ndk = sdk / "ndk" / config["android_ndk_version"]
-    cmake = sdk / "cmake/3.22.1/bin/cmake.exe"
+    cmake = sdk / "cmake/4.1.2/bin/cmake.exe"
     ninja = cmake.parent / "ninja.exe"
     clang = ndk / "toolchains/llvm/prebuilt/windows-x86_64/bin/clang++.exe"
     readelf = clang.parent / "llvm-readelf.exe"
@@ -144,7 +144,7 @@ def main():
         proto_receipt.write_text(json.dumps({"inputs": proto_identity, "outputs": {p.name: sha(p) for p in outputs}}, indent=2) + "\n")
     protobuf = PROTO / "source/protobuf-3.21.12"
     build = OUT / "native"
-    configure = [cmake, "-S", ROOT / "android/steam", "-B", build, "-G", "Ninja",
+    configure = [cmake, "--fresh", "-S", ROOT / "android/steam", "-B", build, "-G", "Ninja",
                  "-DCMAKE_MAKE_PROGRAM=" + str(ninja), "-DCMAKE_TOOLCHAIN_FILE=" + str(ndk / "build/cmake/android.toolchain.cmake"),
                  "-DANDROID_ABI=arm64-v8a", "-DANDROID_PLATFORM=android-30", "-DANDROID_STL=c++_static",
                  "-DCMAKE_BUILD_TYPE=Release", "-DGOLDBERG_SOURCE=" + overlay.as_posix(), "-DPROTOBUF_SOURCE=" + protobuf.as_posix(), "-DGENERATED_DIR=" + generated.as_posix()]

@@ -163,7 +163,7 @@ def main():
     sdk = Path(config["android_sdk"])
     ndk = sdk / "ndk" / config["android_ndk_version"]
     llvm = ndk / "toolchains/llvm/prebuilt/windows-x86_64/bin"
-    ninja = sdk / "cmake/3.22.1/bin/ninja.exe"
+    ninja = sdk / "cmake/4.1.2/bin/ninja.exe"
     cross = ROOT / "android/dxvk/aarch64-android.ini"
     write_changed(cross, f"""[binaries]
 c = ['{llvm.as_posix()}/clang.exe', '--target=aarch64-linux-android30']

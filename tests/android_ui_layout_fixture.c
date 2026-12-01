@@ -5,6 +5,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <time.h>
+#ifdef __ANDROID__
+#include <sys/system_properties.h>
+#endif
 #ifdef _MSC_VER
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -55,6 +59,11 @@ static void layout_position(CPU *cpu,uint64_t object,float x,float y){
  float position[4]={x,y,0,1};CPU c=*cpu;c.rsp=(c.rsp-512)&~UINT64_C(15);c.rcx=object;c.rdx=(uintptr_t)position;
  push64(&c,0);dispatch(&c,UINT64_C(0x140F99F00));
 }
+static uint64_t monotonic_ns(void){
+ struct timespec now;timespec_get(&now,TIME_UTC);
+ return (uint64_t)now.tv_sec*UINT64_C(1000000000)+(uint64_t)now.tv_nsec;
+}
+#include "mobile_ui_fix.inc"
 #include "mobile_selection_columns.inc"
 static CPU cpu;
 static void flow(void){CPU c=cpu;c.rcx=(uintptr_t)layout;push64(&c,0);dispatch(&c,UINT64_C(0x141097460));assert(!allocations&&c.rsp==cpu.rsp);}

@@ -30,6 +30,8 @@ source_pins = {name: builder.sha(ROOT / builder.SOURCE_OVERRIDE.get(name, name))
 source_pins.update({str(p.relative_to(ROOT)): builder.sha(p) for p in sorted((ROOT / 'android/host').glob('*.h'))})
 source_pins['android/host/switch_texture_caps.inc'] = builder.sha(ROOT / 'android/host/switch_texture_caps.inc')
 sources = [ROOT / 'android/app/app.c', ROOT / 'android/dxvk/bridge.cpp', ROOT / 'android/dxvk/mobile_geometry.inc', ROOT / 'android/host/port_settings.c', ROOT / 'android/host/switch_performance.c',
+           ROOT / 'android/app/debug_commands_jni.inc', ROOT / 'android/host/debug_commands.c',
+           ROOT / 'android/host/debug_commands_data.inc', ROOT / 'android/developer-menu-localization.json',
            ROOT / 'android/steam/offline_policy.cpp', ROOT / 'android/steam/probe.cpp',
            ROOT / 'android/texconv/texconv.cpp', ROOT / 'tools/android_launcher.py', ROOT / 'android/port.json',
            ROOT / 'android/launcher-compatibility-localization.json', *sorted((ROOT / 'android/launcher').glob('*.java')),
@@ -55,6 +57,7 @@ native_hooks = {
     810: ('L_000140E92AF0', 'L_000140E92B80'),
     812: ('L_000140EB45F0',),
     822: ('L_000140F8F530',),
+    823: ('L_000140F9B260',),  # temperature-mode backing before FRAME's HUD children
 }
 for unit, names in native_hooks.items():
     source = (visibility_build if unit == 822 else builder.fb.FASTLIFT) / 'obj' / f'recomp_funcs_{unit:04}.o'
@@ -148,7 +151,7 @@ extra['licenses/Turnip-origin.json'] = public_general
 with zipfile.ZipFile(apk) as source, zipfile.ZipFile(unsigned, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as target:
     for info in source.infolist():
         if info.filename.startswith(('META-INF/', 'assets/switch-ui/')) or info.filename.removeprefix('assets/') in extra \
-                or info.filename == 'assets/' + build_shaderlib.ASSET or info.filename in DROPPED:
+                or info.filename in ('assets/' + build_shaderlib.ASSET, 'assets/' + build_shaderlib.COMPAT_ASSET) or info.filename in DROPPED:
             continue
         target.writestr(info, public_libraries[info.filename] if info.filename in public_libraries else source.read(info.filename))
     for name, path in extra.items():
@@ -193,6 +196,10 @@ with zipfile.ZipFile(final) as packaged:
     shaderlib_info = packaged.getinfo('assets/' + build_shaderlib.ASSET)
     assert shaderlib_info.compress_type == zipfile.ZIP_STORED, 'shader library must be stored'
     assert hashlib.sha256(packaged.read(shaderlib_info)).hexdigest() == build_shaderlib.sha(build_shaderlib.OUTPUT)
+    compat_info = packaged.getinfo('assets/' + build_shaderlib.COMPAT_ASSET)
+    assert compat_info.compress_type == zipfile.ZIP_STORED, 'compat shader library must be stored'
+    with build_shaderlib.profile(True):
+        assert hashlib.sha256(packaged.read(compat_info)).hexdigest() == build_shaderlib.sha(build_shaderlib.OUTPUT)
     assert not any(name.startswith('lib/') and ('dxvk' in name.lower() or 'fsr3' in name.lower()) for name in packaged.namelist()), 'DXVK payload in APK'
     assert packaged.testzip() is None, 'APK CRC mismatch'
 unsigned.unlink(); aligned.unlink()

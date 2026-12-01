@@ -15,6 +15,7 @@ from prepare_raw_archives import entries
 from android_launcher import game_input_manifest
 from liquid_archive import Archive, RECORD, packed_key
 from package_game_data import resource_patch
+from generate_debug_commands import translations as developer_translations
 
 
 class PortSettingsLocalizationTest(unittest.TestCase):
@@ -57,7 +58,7 @@ class PortSettingsLocalizationTest(unittest.TestCase):
         self.assertEqual(after['A'], 'Snow \U0001f328')
         self.assertEqual(after['Z'], '\ud800')
         self.assertEqual(after[PREFIX + 'InterfaceScale'], 'インターフェース倍率')
-        self.assertEqual(len(after), 4 + 33)
+        self.assertEqual(len(after), 4 + len(translations()['ja']))
         self.assertEqual(after[PHOTO_PATH_KEY], '写真: Pictures/Frostpunk')
         help_text = json.loads((ROOT / 'android/port-help-localization.json').read_text(encoding='utf-8'))
         self.assertEqual(after[PHOTO_HELP_KEY], help_text['ja'][2])
@@ -75,16 +76,18 @@ class PortSettingsLocalizationTest(unittest.TestCase):
     def test_all_setting_labels_and_options_resolve_in_every_language(self):
         all_translations = translations()
         expected_labels = ('RenderScale', 'OutputResolution', 'MobileEffects', 'ObjectHighlight',
-                           'InterfaceScale', 'DeveloperMenu', 'TouchOffset', 'Upscaling', 'Bilinear',
+                           'InterfaceScale', 'DeveloperMenu', 'Upscaling', 'Bilinear',
                            'FrameLimit', 'FrameLimitAuto', 'GestureHelp', 'SwitchInterface',
                            'ModelDetail', 'ModelDetailAuto', 'ModelDetailFull', 'ModelDetailHigh',
                            'ModelDetailMedium', 'ModelDetailLow', 'ModelDetailLowest', 'BuildingModels',
-                           'FreeBuilding')
+                           'FreeBuilding', 'Tessellation', 'TessellationWarning', 'TessellationConfirm', 'TessellationCancel',
+                           'TextInputHint', 'TextInputCancel', 'TextInputOK')
         self.assertEqual(LABELS, expected_labels)
         expected_keys = {PREFIX + key for key in expected_labels}
-        expected_keys.update(PREFIX + 'Offset%d' % value for value in range(0, 129, 16))
         expected_keys.update((PREFIX + 'GestureHelpText', PREFIX + 'GestureHelpClose'))
-        self.assertEqual(len(expected_keys), 33)
+        self.assertEqual(len(expected_keys), 30)
+        _, developer_words = developer_translations()
+        expected_keys.update(PREFIX + 'Debug/' + key for key in developer_words)
         required = {text[1:] for _, text, _ in ROWS}
         required.add(PREFIX + LABELS[0])
         required.update(name[1:] for _, _, options in ROWS for _, name in options
@@ -94,6 +97,20 @@ class PortSettingsLocalizationTest(unittest.TestCase):
             self.assertTrue(required <= values.keys(), language)
             self.assertEqual(set(values), expected_keys, language)
             self.assertTrue(all(isinstance(value, str) and value for value in values.values()), language)
+            for key, words in developer_words.items():
+                self.assertEqual(set(words), LANGUAGES)
+                self.assertEqual(values[PREFIX + 'Debug/' + key], words[language])
+
+    def test_tessellation_warning_and_restart_are_localized(self):
+        values = translations()
+        for language in LANGUAGES:
+            for key in ('Tessellation', 'TessellationWarning', 'TessellationConfirm', 'TessellationCancel'):
+                self.assertTrue(values[language][PREFIX + key], (language, key))
+            self.assertIn('\n\n', values[language][PREFIX + 'TessellationWarning'])
+        self.assertEqual(values['en'][PREFIX + 'TessellationWarning'],
+                         'This setting may make the game unstable.\n\nTakes effect after a restart.')
+        self.assertEqual(values['ru'][PREFIX + 'TessellationWarning'],
+                         'Эта настройка может привести к нестабильной работе игры.\n\nВступит в силу после перезапуска.')
 
     def test_actual_game_tables_preserve_every_old_string(self):
         archive = ROOT / 'build/raw-archives/localizations'
@@ -143,7 +160,7 @@ class PortSettingsLocalizationTest(unittest.TestCase):
             stream.seek(row[3])
             original = stream.read(row[1])
         result, insert, inserted_bytes = resource(original)
-        self.assertEqual([number for number, _, _ in ROWS], list(range(21, 34)))
+        self.assertEqual([number for number, _, _ in ROWS], [n for n in range(21, 35) if n != 26])
         self.assertEqual(struct.unpack_from('<I', result, 0x160)[0], 32)
         self.assertNotIn(b'\1Render scale\0', result)
         self.assertIn(b'\1@UI/Android/RenderScale\0', result)
@@ -158,13 +175,14 @@ class PortSettingsLocalizationTest(unittest.TestCase):
         self.assertEqual(by_id[32][1], '@UI/Android/BuildingModels')
         self.assertEqual([value for value, _ in by_id[32][2]], [0, 1, 2, 3, 4])
         self.assertEqual(by_id[33], (33, '@UI/Android/FreeBuilding', [(0, '@UI/Menu/Settings/Off'), (1, '@UI/Menu/Settings/On')]))
+        self.assertEqual(by_id[34], (34, '@UI/Android/Tessellation', [(0, '@UI/Menu/Settings/Off'), (1, '@UI/Menu/Settings/On')]))
         self.assertEqual(result.count(b'\1@UI/Android/FrameLimitAuto\0'), 1)
         head = b'\1FrostpunkSettingCombo\0'
         for number, label, _ in ROWS:
             row_head = b'\1FrostpunkSettingYesNo\0' if number in (30, 33) else head
             row_start = result.index(row_head + struct.pack('<II', number, 0) + b'\1' + label.encode() + b'\0')
             category_at = row_start + len(row_head) + 8 + len(label) + 2 + 4
-            self.assertEqual(result[category_at:category_at + 16], GENERAL if number in (24, 25, 26, 29, 30, 33) else GRAPHICS)
+            self.assertEqual(result[category_at:category_at + 16], GENERAL if number in (24, 25, 29, 30, 33) else GRAPHICS)
         unlocalized = result.replace(b'\1@UI/Android/RenderScale\0', b'\1Render scale\0')
         restored = bytearray(unlocalized[:insert] + unlocalized[insert + inserted_bytes:])
         struct.pack_into('<I', restored, 0x160, 19)

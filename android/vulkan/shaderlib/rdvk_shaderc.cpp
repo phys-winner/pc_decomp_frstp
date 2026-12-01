@@ -20,6 +20,11 @@
 #include "dxbc/dxbc_module.h"
 #include "dxbc/dxbc_util.h"
 #include "shaderlib.h"
+#include "tess_interface.h"
+#include "tess_barrier.h"
+#ifdef FROSTPUNK_RDVK_COMPAT
+#include "compat_spirv.h"
+#endif
 
 namespace rdvk {
 static unsigned g_warnings = 0;
@@ -140,6 +145,15 @@ int main(int argc, char** argv) {
                 const dxvk::DxvkShaderCreateInfo& ci = compiled->info();
                 dxvk::SpirvCodeBuffer code = compiled->code();
                 Variant v{align, align, std::vector<uint32_t>(code.data(), code.data() + code.dwords()), {}};
+#ifdef FROSTPUNK_RDVK_COMPAT
+                lower_compat_spirv(v.spirv);
+#endif
+                const uint32_t tess_model = ci.stage == VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT ? 1u :
+                                            ci.stage == VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT ? 2u : 0u;
+                const unsigned banks = rdvk::flatten_tess_interfaces(v.spirv, tess_model);
+                const unsigned barriers = tess_model == 1 ? rdvk::elide_unused_tess_barriers(v.spirv) : 0;
+                if ((banks || barriers) && align == kMinAlignment)
+                    fprintf(stderr, "RDVK_TESS_INTERFACE %s banks=%u unused_output_barriers=%u\n", name, banks, barriers);
                 for (const dxvk::DxvkBindingInfo& bi : compiled->bindings())
                     v.bindings.push_back(Binding{uint32_t(bi.descriptorType), bi.resourceBinding, uint32_t(bi.viewType)});
                 std::vector<uint8_t> uniform(ci.uniformData, ci.uniformData + ci.uniformSize);

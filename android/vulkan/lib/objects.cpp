@@ -4,6 +4,8 @@
 #include <cstdio>
 #include <array>
 #include <cmath>
+#include <cassert>
+#include <time.h>
 #include <cstring>
 #include <unordered_set>
 #include "context.h"
@@ -53,7 +55,38 @@ void release(Object* o) {
 namespace {
 std::mutex dynamic_mutex;
 std::unordered_set<Buffer*> dynamic_buffers;
+struct ImageKey {uint32_t width,height,depth,mips,layers,dxgi,bind,kind,initial;};
+struct ImageBucket {ImageKey key{};uint64_t bytes=0,count=0;};
+std::mutex image_memory_mutex;
+std::array<ImageBucket,512> image_buckets{};
+uint64_t image_bucket_lost=0;
+ImageKey image_key(const Texture* t,bool initial) {
+    return {t->width,t->height,t->depth,t->mips,t->layers,t->dxgi,t->bind,unsigned(t->memory.kind),unsigned(initial)};
+}
+void image_memory_change(ImageKey key,uint64_t bytes,bool add) {
+    if(!memory_stats_enabled())return;
+    std::lock_guard lock(image_memory_mutex);ImageBucket* empty=nullptr;
+    for(auto& b:image_buckets){
+        if(!b.key.width){if(!empty)empty=&b;continue;}
+        if(!memcmp(&b.key,&key,sizeof(key))){
+            if(add){b.bytes+=bytes;++b.count;}else{assert(b.bytes>=bytes&&b.count);b.bytes-=bytes;--b.count;}
+            return;}}
+    if(add){if(empty)*empty=ImageBucket{key,bytes,1};else ++image_bucket_lost;}
+}
 }  // namespace
+
+void log_image_memory() {
+    if(!memory_stats_enabled())return;
+    struct timespec ts;clock_gettime(CLOCK_MONOTONIC,&ts);
+    static std::atomic<uint64_t> last{0};uint64_t now=uint64_t(ts.tv_sec)*1000000000u+ts.tv_nsec,old=last.load();
+    if(now-old<2000000000ull||!last.compare_exchange_strong(old,now))return;
+    std::array<ImageBucket,512> snapshot;uint64_t lost;
+    {std::lock_guard lock(image_memory_mutex);snapshot=image_buckets;lost=image_bucket_lost;}
+    log("RDVK_IMAGE_BUCKETS t_ns=%llu lost=%llu",(unsigned long long)now,(unsigned long long)lost);
+    for(const auto& b:snapshot)if(b.count)log("RDVK_IMAGE_BUCKET t_ns=%llu %ux%ux%u mips=%u layers=%u dxgi=%u bind=0x%x category=%u initial=%u count=%llu kb=%llu",
+        (unsigned long long)now,b.key.width,b.key.height,b.key.depth,b.key.mips,b.key.layers,b.key.dxgi,b.key.bind,b.key.kind,b.key.initial,
+        (unsigned long long)b.count,(unsigned long long)(b.bytes>>10));
+}
 
 void for_each_dynamic_buffer(const std::function<void(Buffer*)>& fn) {
     std::lock_guard<std::mutex> lock(dynamic_mutex);
@@ -63,7 +96,7 @@ void for_each_dynamic_buffer(const std::function<void(Buffer*)>& fn) {
 void release_home(Buffer* b) {
     if (!b->home) return;
     VkBuffer buffer = b->home; Allocation memory = b->home_memory;
-    gpu.defer([buffer, memory] { vk.vkDestroyBuffer(gpu.device, buffer, nullptr); gpu.memory.release(memory); });
+    gpu.defer([buffer, memory] { vk.vkDestroyBuffer(gpu.device, buffer, nullptr); gpu.memory.release(memory); }, memory.size);
     b->home = VK_NULL_HANDLE;
     b->home_memory = Allocation{};
 }
@@ -82,7 +115,7 @@ void destroy_object(Object* o) {
         if (b->dynamic) { gpu.stream.release(b->chunk, gpu.serial()); release_home(b); }
         if (!b->dynamic && b->buffer) {
             VkBuffer buffer = b->buffer; Allocation memory = b->memory;
-            gpu.defer([buffer, memory] { vk.vkDestroyBuffer(gpu.device, buffer, nullptr); gpu.memory.release(memory); });
+            gpu.defer([buffer, memory] { vk.vkDestroyBuffer(gpu.device, buffer, nullptr); gpu.memory.release(memory); }, memory.size);
         }
         delete b;
         break;
@@ -95,12 +128,20 @@ void destroy_object(Object* o) {
             t->readback = nullptr;
         }
         VkImage image = t->image; Allocation memory = t->memory; VkBuffer linear = t->linear; Allocation lm = t->linear_memory;
+        ImageKey key=image_key(t,t->initial_data);
+        if (memory_stats_enabled() && memory.size >= (16ull << 20))
+            log("RDVK_MEMORY_RETIRE image=%llx kb=%llu category=%u", (unsigned long long)(uintptr_t)image,
+                (unsigned long long)(memory.size >> 10), unsigned(memory.kind));
         gpu.defer([=] {
+            if (memory_stats_enabled() && memory.size >= (16ull << 20))
+                log("RDVK_MEMORY_FREE image=%llx kb=%llu category=%u", (unsigned long long)(uintptr_t)image,
+                    (unsigned long long)(memory.size >> 10), unsigned(memory.kind));
             if (image) vk.vkDestroyImage(gpu.device, image, nullptr);
             gpu.memory.release(memory);
             if (linear) vk.vkDestroyBuffer(gpu.device, linear, nullptr);
             gpu.memory.release(lm);
-        });
+            if(image)image_memory_change(key,memory.size,false);
+        }, memory.size+lm.size);
         delete t;
         break;
     }
@@ -134,7 +175,7 @@ void destroy_object(Object* o) {
             vk.vkDestroyShaderModule(gpu.device, module, nullptr);
             if (uniform) vk.vkDestroyBuffer(gpu.device, uniform, nullptr);
             gpu.memory.release(um);
-        });
+        }, um.size);
         delete s;
         break;
     }
@@ -150,10 +191,12 @@ void destroy_object(Object* o) {
         o->refs.store(1);
         break;
     }
+    g_ctx.memory_checkpoint();
 }
 
 /* ------------------------------------------------------------------ buffers */
 uint32_t create_buffer(const d3d::BUFFER_DESC& desc, const d3d::SUBRESOURCE_DATA* data, Buffer** out) {
+    g_ctx.memory_checkpoint();
     *out = nullptr;
     if (!desc.ByteWidth) return d3d::HR_E_INVALIDARG;
     auto* b = new Buffer();
@@ -190,9 +233,9 @@ uint32_t create_buffer(const d3d::BUFFER_DESC& desc, const d3d::SUBRESOURCE_DATA
     vk.vkGetBufferMemoryRequirements(gpu.device, b->buffer, &req);
     if (b->staging)
         b->memory = gpu.memory.allocate(req, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                                        VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+                                        VK_MEMORY_PROPERTY_HOST_CACHED_BIT, false, MemoryKind::StagingBuffer);
     else
-        b->memory = gpu.memory.allocate(req, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
+        b->memory = gpu.memory.allocate(req, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, false, MemoryKind::Buffer);
     vk_check(vk.vkBindBufferMemory(gpu.device, b->buffer, b->memory.memory, b->memory.offset), "vkBindBufferMemory");
     b->mapped = b->memory.mapped;
     if (data && data->pSysMem) {
@@ -204,8 +247,14 @@ uint32_t create_buffer(const d3d::BUFFER_DESC& desc, const d3d::SUBRESOURCE_DATA
     return d3d::HR_S_OK;
 }
 
+thread_local uint64_t font_creation_owner = 0;
+thread_local uint32_t font_creation_page = 0;
+std::atomic<uint64_t> font_log_frame{0};
+uint32_t allocate_texture_image(Texture* t, VkFormat extra_view);
+
 /* ------------------------------------------------------------------ textures */
 uint32_t create_texture(uint32_t dimension, const void* raw, const d3d::SUBRESOURCE_DATA* data, Texture** out, VkFormat extra_view) {
+    g_ctx.memory_checkpoint();
     *out = nullptr;
     Kind kind = dimension == 1 ? Kind::Texture1D : dimension == 3 ? Kind::Texture3D : Kind::Texture2D;
     auto* t = new Texture(kind);
@@ -258,7 +307,7 @@ uint32_t create_texture(uint32_t dimension, const void* raw, const d3d::SUBRESOU
         VkMemoryRequirements req;
         vk.vkGetBufferMemoryRequirements(gpu.device, t->linear, &req);
         t->linear_memory = gpu.memory.allocate(req, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                                               VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+                                               VK_MEMORY_PROPERTY_HOST_CACHED_BIT, false, MemoryKind::StagingTexture);
         vk_check(vk.vkBindBufferMemory(gpu.device, t->linear, t->linear_memory.memory, t->linear_memory.offset), "bind staging texture");
         if (data) {
             for (uint32_t i = 0; i < t->mips * t->layers; ++i) {
@@ -274,8 +323,31 @@ uint32_t create_texture(uint32_t dimension, const void* raw, const d3d::SUBRESOU
         return d3d::HR_S_OK;
     }
 
+    t->initial_data = data != nullptr;
+    if (font_creation_owner && dimension == 2 && t->dxgi == 87 && t->mips == 1 && t->layers == 1 &&
+        t->samples == 1 && t->width >= 2048 && t->height >= 2048 && t->bind == d3d::BIND_SHADER_RESOURCE &&
+        t->usage == d3d::USAGE_DEFAULT && !t->cpu && !t->misc && extra_view == VK_FORMAT_UNDEFINED) {
+        t->font_owner = font_creation_owner; t->font_page = font_creation_page;
+        static const bool lazy = property("debug.fp.rdvk_font_lazy") != "0";
+        if (lazy) { t->font_store = std::make_unique<FontPageStore>(t->width, t->height, t->font_page); t->font_pending.store(true); }
+        log("RDVK_FONT_CREATE tex=%p owner=%llx page=%u %ux%u lazy=%d frame=%llu", (void*)t,
+            (unsigned long long)t->font_owner, t->font_page, t->width, t->height, int(lazy), (unsigned long long)font_log_frame.load(std::memory_order_relaxed));
+        if (lazy) {
+            if (data && data->pSysMem) store_font_upload(t, 0, nullptr, reinterpret_cast<const void*>(data->pSysMem), data->SysMemPitch);
+            *out = t; return d3d::HR_S_OK;
+        }
+    }
+    uint32_t hr = allocate_texture_image(t, extra_view);
+    if (hr != d3d::HR_S_OK) { delete t; return hr; }
+    if (data) g_ctx.upload_texture_initial(t, data);
+    *out = t;
+    return d3d::HR_S_OK;
+}
+
+uint32_t allocate_texture_image(Texture* t, VkFormat extra_view) {
+    const Format& f = format(t->dxgi);
     VkImageCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
-    info.imageType = dimension == 1 ? VK_IMAGE_TYPE_1D : dimension == 3 ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
+    info.imageType = t->dimension == 1 ? VK_IMAGE_TYPE_1D : t->dimension == 3 ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
     info.format = t->vk_format;
     info.extent = {t->width, t->height, t->depth};
     info.mipLevels = t->mips;
@@ -286,8 +358,8 @@ uint32_t create_texture(uint32_t dimension, const void* raw, const d3d::SUBRESOU
     if (t->bind & d3d::BIND_RENDER_TARGET) info.usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     if (t->bind & d3d::BIND_DEPTH_STENCIL) info.usage |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
     if (t->bind & d3d::BIND_UNORDERED_ACCESS) info.usage |= VK_IMAGE_USAGE_STORAGE_BIT;
-    /* A mutable format only where a view can differ from the image format, always with the list of
-     * those formats.  Without a list Turnip lays a mutable colour image out linearly and without
+    /* A mutable format only where a view can differ from the image format, with a format list
+     * when supported by the requested API/extensions. Without a list Turnip lays a mutable colour image out linearly and without
      * UBWC (render targets and BC textures on Adreno); DXVK passes the DXGI family the same way.
      * Depth views use the image's own format, so depth images are never mutable. */
     VkFormat view_formats[8];
@@ -300,10 +372,10 @@ uint32_t create_texture(uint32_t dimension, const void* raw, const d3d::SUBRESOU
         info.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
         format_list.viewFormatCount = view_format_count;
         format_list.pViewFormats = view_formats;
-        info.pNext = &format_list;
+        if (gpu.caps.image_format_list) info.pNext = &format_list;
     }
     if (t->cube && t->layers % 6 == 0) info.flags |= VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
-    if (dimension == 3) info.flags |= VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT;
+    if (t->dimension == 3) info.flags |= VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT;
     info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     check_image_format(info.format, info.usage);
     /* f.view tells UNORM from sRGB (the image itself is UNORM with a mutable sRGB view). */
@@ -312,17 +384,73 @@ uint32_t create_texture(uint32_t dimension, const void* raw, const d3d::SUBRESOU
     if (r != VK_SUCCESS) {
         log("RDVK_TEXTURE_FAILED %ux%ux%u mips=%u layers=%u dxgi=%u vk=%d bind=0x%x: %s", t->width, t->height, t->depth, t->mips,
             t->layers, t->dxgi, int(t->vk_format), t->bind, vk_result(r));
-        delete t;
         return d3d::HR_E_INVALIDARG;
     }
     VkMemoryRequirements req;
     vk.vkGetImageMemoryRequirements(gpu.device, t->image, &req);
     bool attachment = (t->bind & (d3d::BIND_RENDER_TARGET | d3d::BIND_DEPTH_STENCIL)) != 0;
-    t->memory = gpu.memory.allocate(req, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, attachment && req.size >= (4u << 20));
+    if (memory_stats_enabled() && req.size >= (16ull << 20)) {
+        log("RDVK_MEMORY_REQUEST image=%llx %ux%u dxgi=%u bind=0x%x kb=%llu", (unsigned long long)(uintptr_t)t->image,
+            t->width, t->height, t->dxgi, t->bind, (unsigned long long)(req.size >> 10));
+        gpu.memory.log_usage("image_request", req.size);
+    }
+    t->memory = gpu.memory.allocate(req, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, attachment && req.size >= (4u << 20),
+        (t->bind & d3d::BIND_DEPTH_STENCIL) ? MemoryKind::DepthTarget : attachment ? (t->cube ? MemoryKind::CubeTarget : MemoryKind::ColorTarget)
+        : f.compressed ? MemoryKind::CompressedTexture : MemoryKind::RawTexture);
+
+    image_memory_change(image_key(t,t->initial_data),t->memory.size,true);
+    log_image_memory();
+    if (memory_stats_enabled() && req.size >= (16ull << 20))
+        log("RDVK_MEMORY_IMAGE image=%llx %ux%ux%u mips=%u layers=%u dxgi=%u bind=0x%x usage=%u initial=%d kb=%llu category=%u",
+            (unsigned long long)(uintptr_t)t->image, t->width, t->height, t->depth, t->mips, t->layers, t->dxgi, t->bind, t->usage, t->initial_data,
+            (unsigned long long)(req.size >> 10), unsigned(t->memory.kind));
     vk_check(vk.vkBindImageMemory(gpu.device, t->image, t->memory.memory, t->memory.offset), "vkBindImageMemory");
-    if (data) g_ctx.upload_texture_initial(t, data);
-    *out = t;
     return d3d::HR_S_OK;
+}
+
+bool store_font_upload(Texture* t, uint32_t sub, const d3d::BOX* box, const void* data, uint32_t pitch) {
+    if (!t->font_owner) return false;
+    std::lock_guard lock(t->font_mutex);
+    uint32_t x = box ? box->left : 0, y = box ? box->top : 0;
+    uint32_t w = box ? box->right - x : t->width, h = box ? box->bottom - y : t->height;
+    bool deferred = t->font_store != nullptr;
+    if (deferred && (sub || (box && (box->front != 0 || box->back != 1)) ||
+        !t->font_store->update(x, y, w, h, data, pitch ? pitch : w * 4)))
+        stop("invalid deferred font upload tex=%p", (void*)t);
+    log("RDVK_FONT_UPLOAD tex=%p owner=%llx page=%u sub=%u box=%u,%u,%u:%u,%u,%u pitch=%u deferred=%d backing_bytes=%zu frame=%llu",
+        (void*)t, (unsigned long long)t->font_owner, t->font_page, sub, x, y, box ? box->front : 0,
+        x+w, y+h, box ? box->back : 1, pitch, int(deferred), deferred ? t->font_store->bytes() : 0,
+        (unsigned long long)font_log_frame.load(std::memory_order_relaxed));
+    return deferred;
+}
+
+void realize_font(Texture* t, const char* reason) {
+    if (!t || !t->font_owner || !t->font_pending.load(std::memory_order_acquire)) return;
+    std::lock_guard lock(t->font_mutex);
+    if (!t->font_store) return;
+    auto pixels = t->font_store->pixels();
+    if (pixels.size() != size_t(t->width) * t->height)
+        stop("font spill read/hash failed tex=%p page=%u; backing retained, refusing corrupt upload", (void*)t, t->font_page);
+    if (allocate_texture_image(t, VK_FORMAT_UNDEFINED) != d3d::HR_S_OK) stop("font image realization failed tex=%p", (void*)t);
+    d3d::SUBRESOURCE_DATA data{reinterpret_cast<uint64_t>(pixels.data()), t->width * 4, 0};
+    // Existing upload machinery preserves ordering and transitions; the CPU vector is copied
+    // before returning. Never publish a view before these uploads have been queued/completed.
+    g_ctx.upload_texture_initial(t, &data);
+    log("RDVK_FONT_REALIZE tex=%p image=%llx owner=%llx page=%u reason=%s gpu_kb=%llu backing_bytes=%zu frame=%llu",
+        (void*)t, (unsigned long long)(uintptr_t)t->image, (unsigned long long)t->font_owner, t->font_page, reason,
+        (unsigned long long)(t->memory.size >> 10), t->font_store->bytes(), (unsigned long long)font_log_frame.load(std::memory_order_relaxed));
+    t->font_store.reset();
+    t->font_pending.store(false, std::memory_order_release);
+}
+
+void bind_font(Texture* t) {
+    if (!t || !t->font_owner || t->font_bound) return;
+    realize_font(t, "bind");
+    if (!t->font_bound) {
+        t->font_bound = true;
+        log("RDVK_FONT_BIND tex=%p owner=%llx page=%u frame=%llu", (void*)t, (unsigned long long)t->font_owner,
+            t->font_page, (unsigned long long)font_log_frame.load(std::memory_order_relaxed));
+    }
 }
 
 /* ------------------------------------------------------------------ views */
@@ -372,7 +500,14 @@ const char* view_type_name(VkImageViewType t) {
 }
 }  // namespace
 
+void ensure_font_view(View* v) {
+    if (!v || !v->texture || !v->texture->font_owner || v->view) return;
+    bind_font(v->texture);
+    if (!v->view) v->view = make_image_view(v->texture, v->view_type, v->format, v->range, v->dxgi == 65);
+}
+
 VkImageView view_of_type(View* v, VkImageViewType type) {
+    ensure_font_view(v);
     if (type == v->view_type || unsigned(type) >= 7 || !v->texture) return v->view;
     if (v->alt[type]) return v->alt[type];
     const Texture* t = v->texture;
@@ -456,7 +591,7 @@ uint32_t create_srv(Resource* resource, const d3d::SRV_DESC* desc, View** out) {
     default: v->range.layerCount = 1; break;
     }
     if (!v->range.layerCount) v->range.layerCount = 1;
-    v->view = make_image_view(t, v->view_type, v->format, v->range, v->dxgi == 65);
+    if (!t->font_store) v->view = make_image_view(t, v->view_type, v->format, v->range, v->dxgi == 65);
     *out = v;
     return d3d::HR_S_OK;
 }
@@ -564,7 +699,11 @@ VkSamplerAddressMode address_of(uint32_t mode) {
     case 2: return VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT;
     case 3: return VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     case 4: return VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
-    case 5: return VK_SAMPLER_ADDRESS_MODE_MIRROR_CLAMP_TO_EDGE;
+    case 5:
+        if (gpu.caps.sampler_mirror_clamp) return VK_SAMPLER_ADDRESS_MODE_MIRROR_CLAMP_TO_EDGE;
+        if (first_time("sampler_mirror_clamp_fallback"))
+            log("RDVK_SAMPLER MIRROR_CLAMP_TO_EDGE unavailable; using MIRRORED_REPEAT");
+        return VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT;
     default: return VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     }
 }

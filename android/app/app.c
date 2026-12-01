@@ -154,6 +154,35 @@ done:
     if(env){if((*env)->ExceptionCheck(env))(*env)->ExceptionClear(env);for(unsigned i=0;i<3;++i)if(strings[i])(*env)->DeleteLocalRef(env,strings[i]);if(cls)(*env)->DeleteLocalRef(env,cls);}
     if(attached)(*vm)->DetachCurrentThread(vm);pthread_mutex_unlock(&current_mutex);
 }
+/* Queue the established port AlertDialog without blocking the game or holding locks for its lifetime. */
+__attribute__((visibility("default"))) int frostpunk_android_tessellation_warning(const uint16_t *const *texts,const uint32_t *lengths){
+    pthread_mutex_lock(&current_mutex);app_context *c=current;JNIEnv *env=NULL;int attached=0,ok=0;
+    JavaVM *vm=c?c->app->activity->vm:NULL;jclass cls=NULL;jstring strings[4]={NULL,NULL,NULL,NULL};
+    if(!vm||c->stopping)goto done;
+    jint state=(*vm)->GetEnv(vm,(void**)&env,JNI_VERSION_1_6);
+    if(state==JNI_EDETACHED){if((*vm)->AttachCurrentThread(vm,&env,NULL)!=JNI_OK){env=NULL;goto done;}attached=1;}
+    else if(state!=JNI_OK){env=NULL;goto done;}
+    cls=(*env)->GetObjectClass(env,c->app->activity->clazz);if(!cls)goto done;
+    jmethodID method=(*env)->GetMethodID(env,cls,"showTessellationWarning","(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
+    if(!method)goto done;
+    for(unsigned i=0;i<4;++i){
+        if(!texts[i]||!lengths[i]||lengths[i]>8192)goto done;
+        strings[i]=(*env)->NewString(env,(const jchar*)texts[i],(jsize)lengths[i]);
+        if(!strings[i]||(*env)->ExceptionCheck(env))goto done;
+    }
+    (*env)->CallVoidMethod(env,c->app->activity->clazz,method,strings[0],strings[1],strings[2],strings[3]);
+    ok=!(*env)->ExceptionCheck(env);
+ done:
+    if(env){if((*env)->ExceptionCheck(env))(*env)->ExceptionClear(env);for(unsigned i=0;i<4;++i)if(strings[i])(*env)->DeleteLocalRef(env,strings[i]);if(cls)(*env)->DeleteLocalRef(env,cls);}
+    if(attached)(*vm)->DetachCurrentThread(vm);pthread_mutex_unlock(&current_mutex);return ok;
+}
+JNIEXPORT void JNICALL Java_com_frostpunk_staticrecomp_MainActivity_nativeTessellationAnswer(JNIEnv *env,jclass cls,jboolean confirmed){
+    (void)env;(void)cls;
+    pthread_mutex_lock(&current_mutex);app_context *c=current;
+    void (*answer)(int)=c&&!c->stopping&&c->runtime_handle?dlsym(c->runtime_handle,"frostpunk_tessellation_answer"):NULL;
+    if(answer)answer(confirmed==JNI_TRUE);
+    pthread_mutex_unlock(&current_mutex);
+}
 __attribute__((visibility("default"))) int frostpunk_android_touch_text(const uint16_t *loading,uint32_t loading_len,const uint16_t *description,uint32_t description_len){
     if(!loading||!description||!loading_len||!description_len||loading_len>8192||description_len>8192)return 0;
     pthread_mutex_lock(&current_mutex);app_context *c=current;JNIEnv *env=NULL;int attached=0,ok=0;
@@ -405,6 +434,21 @@ JNIEXPORT jint JNICALL Java_com_frostpunk_staticrecomp_TouchControls_nativeConte
     unsigned result=context?context(x,y):0;
     pthread_mutex_unlock(&current_mutex);return (jint)result;
 }
+#include "debug_commands_jni.inc"
+JNIEXPORT jlong JNICALL Java_com_frostpunk_staticrecomp_TouchControls_nativeTapTarget(JNIEnv *env,jclass cls,jfloat x,jfloat y,jint width,jint height) {
+    (void)env;(void)cls;
+    pthread_mutex_lock(&current_mutex);app_context *c=current;
+    uint64_t (*target)(float,float,int,int)=c&&c->runtime_handle?dlsym(c->runtime_handle,"frostpunk_mobile_tap_target"):NULL;
+    uint64_t result=target?target(x,y,width,height):0;
+    pthread_mutex_unlock(&current_mutex);return (jlong)result;
+}
+JNIEXPORT jboolean JNICALL Java_com_frostpunk_staticrecomp_TouchControls_nativeTapValid(JNIEnv *env,jclass cls,jfloat x,jfloat y) {
+    (void)env;(void)cls;
+    pthread_mutex_lock(&current_mutex);app_context *c=current;
+    int (*valid)(float,float)=c&&c->runtime_handle?dlsym(c->runtime_handle,"frostpunk_mobile_tap_valid"):NULL;
+    int result=valid?valid(x,y):1;
+    pthread_mutex_unlock(&current_mutex);return result?JNI_TRUE:JNI_FALSE;
+}
 JNIEXPORT jlong JNICALL Java_com_frostpunk_staticrecomp_TouchControls_nativeSwipeTarget(JNIEnv *env,jclass cls,jfloat x,jfloat y,jint direction) {
     (void)env;(void)cls;
     pthread_mutex_lock(&current_mutex);app_context *c=current;
@@ -447,6 +491,45 @@ static jboolean ime_submit(unsigned action,const jchar *text,unsigned units,unsi
     int (*submit)(unsigned,const uint16_t*,unsigned,unsigned,unsigned)=c&&c->runtime_handle?dlsym(c->runtime_handle,"frostpunk_mobile_text_submit"):NULL;
     int accepted=submit?submit(action,(const uint16_t*)text,units,before,after):0;
     pthread_mutex_unlock(&current_mutex);return accepted?JNI_TRUE:JNI_FALSE;
+}
+JNIEXPORT jboolean JNICALL Java_com_frostpunk_staticrecomp_TextInputDialog_nativeEnabled(JNIEnv *env,jclass cls){
+    (void)env;(void)cls;char value[PROP_VALUE_MAX]={0};__system_property_get("debug.fp.text_dialog",value);
+    return strcmp(value,"0")?JNI_TRUE:JNI_FALSE;
+}
+JNIEXPORT jobjectArray JNICALL Java_com_frostpunk_staticrecomp_TextInputDialog_nativeSnapshot(JNIEnv *env,jclass cls){
+    (void)cls;uint16_t *text=malloc(65537*sizeof(*text));if(!text)return NULL;
+    uint16_t labels[3][256]={{0}};unsigned lengths[3]={0};
+    unsigned units=0,maximum=0;pthread_mutex_lock(&current_mutex);app_context *c=current;
+    uint64_t (*snapshot)(uint16_t*,unsigned*,unsigned*)=c&&!c->stopping&&c->runtime_handle?dlsym(c->runtime_handle,"frostpunk_mobile_text_snapshot"):NULL;
+    uint64_t token=snapshot?snapshot(text,&units,&maximum):0;
+    int (*localized)(uint64_t,uint16_t[3][256],unsigned[3])=token?dlsym(c->runtime_handle,"frostpunk_mobile_text_labels"):NULL;
+    if(localized)localized(token,labels,lengths);
+    pthread_mutex_unlock(&current_mutex);
+    if(!token){free(text);return NULL;}
+    jclass string=(*env)->FindClass(env,"java/lang/String");
+    jobjectArray result=string?(*env)->NewObjectArray(env,6,string,NULL):NULL;
+    if(result){
+        char value[32];snprintf(value,sizeof(value),"%llu",(unsigned long long)token);
+        jstring entry=(*env)->NewStringUTF(env,value);if(entry){(*env)->SetObjectArrayElement(env,result,0,entry);(*env)->DeleteLocalRef(env,entry);}
+        snprintf(value,sizeof(value),"%u",maximum);entry=(*env)->NewStringUTF(env,value);
+        if(entry){(*env)->SetObjectArrayElement(env,result,1,entry);(*env)->DeleteLocalRef(env,entry);}
+        entry=(*env)->NewString(env,(const jchar*)text,(jsize)units);
+        if(entry){(*env)->SetObjectArrayElement(env,result,2,entry);(*env)->DeleteLocalRef(env,entry);}
+        for(unsigned i=0;i<3;++i)if(lengths[i]){
+            entry=(*env)->NewString(env,(const jchar*)labels[i],(jsize)lengths[i]);
+            if(entry){(*env)->SetObjectArrayElement(env,result,3+i,entry);(*env)->DeleteLocalRef(env,entry);}
+        }
+    }
+    free(text);return result;
+}
+JNIEXPORT jboolean JNICALL Java_com_frostpunk_staticrecomp_TextInputDialog_nativeReplace(JNIEnv *env,jclass cls,jlong token,jstring text,jint start,jint end,jboolean commit){
+    (void)cls;if(!text||start<0||end<0)return JNI_FALSE;jsize count=(*env)->GetStringLength(env,text);
+    if(count>65536||start>count||end>count)return JNI_FALSE;
+    const jchar *units=(*env)->GetStringChars(env,text,NULL);if(!units)return JNI_FALSE;
+    pthread_mutex_lock(&current_mutex);app_context *c=current;
+    int (*replace)(uint64_t,const uint16_t*,unsigned,unsigned,unsigned,int)=c&&!c->stopping&&c->runtime_handle?dlsym(c->runtime_handle,"frostpunk_mobile_text_replace"):NULL;
+    int accepted=replace?replace((uint64_t)token,(const uint16_t*)units,(unsigned)count,(unsigned)start,(unsigned)end,commit):0;
+    pthread_mutex_unlock(&current_mutex);(*env)->ReleaseStringChars(env,text,units);return accepted?JNI_TRUE:JNI_FALSE;
 }
 JNIEXPORT jboolean JNICALL Java_com_frostpunk_staticrecomp_TouchControls_nativeText(JNIEnv *env,jclass cls,jstring text) {
     (void)cls;if(!text)return JNI_FALSE;jsize count=(*env)->GetStringLength(env,text);
@@ -721,6 +804,13 @@ static void export_shader_library(app_context *c) {
     snprintf(text,sizeof(text),"%d:%lld:%lld",fd,(long long)start,(long long)length);
     setenv("FROSTPUNK_RDVK_SHADERLIB",text,1);
     char line[160];snprintf(line,sizeof(line),"FROSTPUNK_RDVK_SHADERLIB apk asset fd=%s",text);log_text(line);
+    asset=AAssetManager_open(c->app->activity->assetManager,"shaders/rdvk_shaderlib-compat.bin",AASSET_MODE_UNKNOWN);
+    int compat_fd=-1;
+    if(asset){compat_fd=AAsset_openFileDescriptor64(asset,&start,&length);AAsset_close(asset);}
+    if(compat_fd>=0){
+        snprintf(text,sizeof(text),"%d:%lld:%lld",compat_fd,(long long)start,(long long)length);
+        setenv("FROSTPUNK_RDVK_SHADERLIB_COMPAT",text,1);
+    }else unsetenv("FROSTPUNK_RDVK_SHADERLIB_COMPAT");
 }
 static PFN_vkGetInstanceProcAddr open_vulkan(app_context *c,char *error,size_t error_size);
 static void apply_debug_environment(void);

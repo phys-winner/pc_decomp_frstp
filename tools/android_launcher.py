@@ -9,7 +9,7 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = 'com.frostpunk.staticrecomp'
-VERSION = ('0.4-dev', 10)
+VERSION = ('0.5-dev', 11)
 LANGUAGES = ('en', 'ru', 'de', 'pl', 'fr', 'es', 'it', 'pt-BR', 'tr', 'ja', 'ko', 'zh-CN', 'fa', 'cs', 'hu')
 
 
@@ -227,6 +227,10 @@ def renderer_extensions(result):
             '        return FrostpunkDevice.judge(context, mode, report, judge(context, mode, report, originals));\n',
         '        return judge(context, mode, report, mode.originalFormats);\n':
             '        return FrostpunkDevice.judge(context, mode, report, judge(context, mode, report, mode.originalFormats));\n',
+        '        if (!carried || report == null)\n':
+            '        if (mode.versionProbe() && "stock".equals(mode.driverKey()) && (report == null || !report.containsKey("stock.api")))\n'
+            '            return new Status(mode, false, false, Texts.t(context, probing ? Texts.R_CHECKING : Texts.R_UNCHECKED));\n'
+            '        if (!carried || report == null)\n',
     })
 
 
@@ -391,6 +395,39 @@ def snow_java(text):
 def build_probe(launcher, work, package):
     source = Path(launcher.PROBE_SOURCE)
     text = source.read_text(encoding='utf-8')
+    compat_anchor = '    free(extensions);'
+    assert text.count(compat_anchor) == 1
+    text = text.replace(compat_anchor, '''
+    /* The 1.1 native compatibility profile deliberately requires no dynamic rendering/EDS. */
+    VkPhysicalDeviceShaderDrawParametersFeatures compat_draw = {0};
+    VkPhysicalDeviceVulkanMemoryModelFeatures compat_memory = {0};
+    VkPhysicalDeviceFeatures2 compat_features = {0};
+    compat_draw.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES;
+    compat_memory.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_MEMORY_MODEL_FEATURES;
+    compat_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+    int compat_memory_api = p.apiVersion >= VK_API_VERSION_1_2 ||
+        (extensions && port_has(extensions, count, "VK_KHR_vulkan_memory_model"));
+    compat_features.pNext = &compat_draw;
+    if (compat_memory_api) compat_draw.pNext = &compat_memory;
+    if (features2 && app.apiVersion >= VK_API_VERSION_1_1 && p.apiVersion >= VK_API_VERSION_1_1)
+        features2(chosen, &compat_features);
+    int compat_queue = 0;
+    if (queues) {
+        uint32_t n = 0; queues(chosen, &n, NULL);
+        VkQueueFamilyProperties *q = calloc(n ? n : 1, sizeof *q);
+        if (q) {
+            queues(chosen, &n, q);
+            for (uint32_t i = 0; i < n; ++i)
+                if (q[i].queueCount && (q[i].queueFlags & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT)) ==
+                    (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT)) compat_queue = 1;
+            free(q);
+        }
+    }
+    int native_compat = app.apiVersion >= VK_API_VERSION_1_1 && p.apiVersion >= VK_API_VERSION_1_1 &&
+        compat_memory_api && compat_memory.vulkanMemoryModel && compat_draw.shaderDrawParameters &&
+        compat_queue && caps.swapchain && caps.android_surface;
+    port_line(r, prefix, "nativeCompat", native_compat ? "1" : "0");
+''' + compat_anchor)
     anchor = '    caps.null_descriptor = r2.nullDescriptor;'
     assert text.count(anchor) == 1
     # What Frostpunk's renderers ask beyond the shared report: FrostpunkDevice reads these lines.
@@ -454,13 +491,13 @@ def build_textures():
             if hashlib.file_digest(stream, 'sha256').hexdigest() != expected:
                 raise ValueError('Texture codec source changed: ' + name)
     ndk = ndk_root()
-    cmake = ndk.parents[1] / 'cmake/3.22.1/bin/cmake.exe'
+    cmake = ndk.parents[1] / 'cmake/4.1.2/bin/cmake.exe'
     out = ROOT / 'build/texture-converter'
-    commands = [[cmake, '-S', ROOT / 'android/texconv', '-B', out, '-G', 'Ninja',
+    commands = [[cmake, '--fresh', '-S', ROOT / 'android/texconv', '-B', out, '-G', 'Ninja',
                  '-DCMAKE_MAKE_PROGRAM=' + str(cmake.parent / 'ninja.exe'),
                  '-DCMAKE_TOOLCHAIN_FILE=' + str(ndk / 'build/cmake/android.toolchain.cmake'),
                  '-DANDROID_ABI=arm64-v8a', '-DANDROID_PLATFORM=android-30', '-DANDROID_STL=c++_static', '-DCMAKE_BUILD_TYPE=Release'],
-                [cmake, '--build', out, '--target', 'frostpunk_texconv', '--parallel', '6']]
+                [cmake, '--build', out, '--target', 'frostpunk_texconv', '--parallel', '3']]
     for command in commands:
         result = subprocess.run(list(map(str, command)), capture_output=True, text=True)
         if result.returncode:

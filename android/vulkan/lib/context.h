@@ -62,6 +62,10 @@ public:
     /* Fast path of the engine's constant/vertex buffer updates: a new slice with the data. */
     uint8_t* discard(Buffer* b, uint32_t bytes);
     void flush();
+    void memory_checkpoint(bool claim_recording_thread = false);
+    void map_entry_checkpoint();
+    bool map_seen_=false;
+    unsigned load_ops_ = 0;
     void wait_for(Resource* r);
     void compact_stream();
     bool discard_home(Buffer* b);

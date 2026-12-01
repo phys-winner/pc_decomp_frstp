@@ -163,7 +163,7 @@ def unit_objects(api):
     out = {}
     for unit in sorted(set(SECTION_UNITS) | set(units_defining(api))):
         source = ROOT / 'build/fastlift/src' / ('recomp_funcs_%04d.c' % unit)
-        key = sha((sha(source) + json.dumps(flags) + json.dumps(sorted(api))).encode())[:16]
+        key = sha((fb.COMPILER_ID + sha(source) + json.dumps(flags) + json.dumps(sorted(api))).encode())[:16]
         folder = OUT / 'units' / key
         compiled = folder / 'compiled' / ('recomp_funcs_%04d.o' % unit)   # the object name stays the unit's
         target = folder / ('recomp_funcs_%04d.o' % unit)
@@ -209,7 +209,7 @@ def objects(check=False):
     native = native_entries()
     api = set().union(*native.values())
     text, removed = filtered_table(native['android/host/lua_native.c'])
-    table = OUT / 'table' / sha(text)[:16] / 'recomp_dispatch.o'
+    table = OUT / 'table' / sha(fb.COMPILER_ID.encode() + text)[:16] / 'recomp_dispatch.o'
     if not table.exists():
         compile_c(text, table, TABLE_FLAGS)
     units = unit_objects(api)

@@ -18,7 +18,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'build/perf/fastlift'
-NDK = Path(r'C:\Users') / Path.home().name / r'AppData\Local\Android\Sdk\ndk\27.2.12479018'
+NDK = Path(r'C:\Users') / Path.home().name / r'AppData\Local\Android\Sdk\ndk\30.0.16248370'
 SIMPLEPERF = NDK / r'simpleperf\bin\windows\x86_64\simpleperf.exe'
 NM = NDK / r'toolchains\llvm\prebuilt\windows-x86_64\bin\llvm-nm.exe'
 DEVICE_LIB = 'data/data/com.frostpunk.staticrecomp/files/native/libfrostpunk_runtime.so'

@@ -85,7 +85,7 @@
         "kind": "vulkan",
         "probe": "version",
         "title": "Vulkan",
-        "vulkan": "1.3",
+        "vulkan": "1.1",
         "needsBC": false,
         "textureCache": "read",
         "libraries": ["libfrostpunk_rdvk.so"]

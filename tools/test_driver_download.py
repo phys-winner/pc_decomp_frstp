@@ -13,7 +13,7 @@ out = fb.ROOT / 'build/release-0.2-dev/driver-tests'
 out.mkdir(parents=True, exist_ok=True)
 dex = out / 'dex'
 dex.mkdir(exist_ok=True)
-platform = fb.SDK / 'platforms/android-37.0/android.jar'
+platform = fb.SDK / 'platforms/android-37.2/android.jar'
 classes = fb.ROOT / 'build/release-0.2-dev/java/classes'
 source = fb.ROOT / 'tests/FrostpunkDriverDownloadTest.java'
 subprocess.run([str(fb.JAVA.parent / 'javac.exe'), '--release', '8', '-encoding', 'UTF-8',

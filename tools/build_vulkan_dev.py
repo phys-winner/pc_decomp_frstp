@@ -42,7 +42,7 @@ def link_runtime(out, bridge_archive, extra_objects=(), rdvk=True, unit_override
     builder.OUT = out
     extra = ['android/host/zip_files.c', 'reference/launcher-zipmount/zipmount.c']
     sources = json.loads(builder.CANONICAL.read_text())['sources']
-    builder.EXTRA_HOST = ['android/host/mobile_lod.c', 'android/host/thread_placement.c'] + [n for n in extra if n not in sources] + list(host_sources)
+    builder.EXTRA_HOST = ['android/host/mobile_lod.c', 'android/host/thread_placement.c', 'android/host/debug_commands.c'] + [n for n in extra if n not in sources] + list(host_sources)
     builder.ARCHIVES['build/dxvk-bridge/libwin64_d3d11.a'] = str(bridge_archive.relative_to(ROOT))
     replaced = dict(unit_overrides or {})
     if rdvk:

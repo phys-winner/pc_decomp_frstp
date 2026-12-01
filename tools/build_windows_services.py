@@ -115,7 +115,7 @@ def main():
             text = (Path(folder) / name).read_text(encoding='utf-8')
             write_changed(generated / name, text)
     config = json.loads((ROOT / 'port.json').read_text())
-    cmake = Path(config['android_sdk']) / 'cmake/3.22.1/bin/cmake.exe'
+    cmake = Path(config['android_sdk']) / 'cmake/4.1.2/bin/cmake.exe'
     # Reuse the installed MSVC environment discovery; do not change global environment.
     sys.path.insert(0, str(ROOT / 'tests'))
     from test_windows_loader import compiler_environment

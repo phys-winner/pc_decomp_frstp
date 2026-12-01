@@ -13,6 +13,7 @@ libfrostpunk_rdvk.so, which then holds no shader translator.  `verify` builds th
 for arm64 Android, runs it on the device over the same input and compares the output bytes.
 """
 import argparse
+import contextlib
 import concurrent.futures
 import hashlib
 import json
@@ -35,6 +36,25 @@ OUTPUT = WORK / 'rdvk_shaderlib.bin'     # packed for the APK: one zlib stream p
 MANIFEST = WORK / 'manifest.json'
 ASSET = 'shaders/rdvk_shaderlib.bin'   # stored in the APK, read by android/app/app.c
 SOURCE = ROOT / 'android/vulkan/shaderlib'
+COMPAT_BUILD = False
+COMPAT_WORK = ROOT / 'build/vulkan-native/shaderlib-compat'
+COMPAT_ASSET = 'shaders/rdvk_shaderlib-compat.bin'
+
+
+@contextlib.contextmanager
+def profile(compat=False, work=None):
+    """Keep the modern translator unchanged; the compatibility compiler has its own tree/cache."""
+    global WORK, INPUT, RAW, OUTPUT, MANIFEST, ASSET, COMPAT_BUILD
+    saved = WORK, INPUT, RAW, OUTPUT, MANIFEST, ASSET, COMPAT_BUILD
+    if compat:
+        WORK = Path(work).resolve() if work else COMPAT_WORK
+        INPUT, RAW = WORK / 'dxbc-input.bin', WORK / 'rdvk_shaderlib-raw.bin'
+        OUTPUT, MANIFEST = WORK / 'rdvk_shaderlib.bin', WORK / 'manifest.json'
+        ASSET, COMPAT_BUILD = COMPAT_ASSET, True
+    try:
+        yield
+    finally:
+        WORK, INPUT, RAW, OUTPUT, MANIFEST, ASSET, COMPAT_BUILD = saved
 ROLE_VALUES = {'D3D11FpRoleTonemapOpaque': 2, 'D3D11FpRoleOutlineMask': 3, 'D3D11FpRoleOutlineDilate': 4,
                'D3D11FpRoleOutlineComposite': 5, 'D3D11FpRoleDepthMinMax': 6}   # objects.h ROLE_*
 ROLE_TONEMAP = 1
@@ -110,12 +130,53 @@ def write_input(blobs):
 
 def compiler_sources():
     import build_rdvk
-    return build_rdvk.compiler_tree() + [SOURCE / 'rdvk_shaderc.cpp']
+    sources = build_rdvk.compiler_tree()
+    if COMPAT_BUILD:
+        tree = WORK / 'dxbc/src'
+        for src in build_rdvk.TREE.rglob('*'):
+            if not src.is_file():
+                continue
+            data = src.read_bytes()
+            name = src.relative_to(build_rdvk.TREE).as_posix()
+            if name == 'dxbc/dxbc_compiler.cpp':
+                text = data.decode('utf-8')
+                for anchor in ('m_module     (spvVersion(1, 6))', '// Set the memory model. This is the same for all shaders.',
+                               'm_module.opDemoteToHelperInvocation();\n    m_module.opBranch(cond.labelEnd);',
+                               'm_module.enableCapability(spv::CapabilityDemoteToHelperInvocation);'):
+                    if text.count(anchor) != 1:
+                        raise ValueError('Compatibility compiler overlay mismatch: ' + anchor)
+                text = text.replace('m_module     (spvVersion(1, 6))', 'm_module     (spvVersion(1, 3))')
+                text = text.replace('// Set the memory model. This is the same for all shaders.',
+                    'm_module.enableExtension("SPV_KHR_vulkan_memory_model");\n    // Compatibility memory model.')
+                # OpKill terminates the block: do not emit the modern continuation branch.
+                # Derivatives after discard can differ from demote; qualify foliage/particles on hardware.
+                text = text.replace('m_module.opDemoteToHelperInvocation();\n    m_module.opBranch(cond.labelEnd);',
+                                    'm_module.opKillCompat();')
+                text = text.replace('m_module.enableCapability(spv::CapabilityDemoteToHelperInvocation);', '')
+                data = text.encode('utf-8')
+            elif name == 'spirv/spirv_module.h':
+                if data.count(b'void opDemoteToHelperInvocation();') != 1:
+                    raise ValueError('Compatibility SPIR-V module overlay mismatch')
+                data = data.replace(b'void opDemoteToHelperInvocation();',
+                    b'void opDemoteToHelperInvocation();\n    void opKillCompat() { m_code.putIns(spv::OpKill, 1); }')
+            target = tree / name
+            if not target.exists() or target.read_bytes() != data:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(data)
+        sources = [tree / p.relative_to(build_rdvk.TREE) if p.is_relative_to(build_rdvk.TREE) else p for p in sources]
+    return sources + [SOURCE / 'rdvk_shaderc.cpp']
+
+
+def source_hashes():
+    # Header changes must invalidate both the translator object and the packed asset manifest.
+    return {str(p.relative_to(ROOT)).replace('\\', '/'): sha(p)
+            for p in compiler_sources() + sorted(SOURCE.glob('*.h')) + [Path(__file__).resolve()]}
 
 
 def includes():
     import build_rdvk
-    return [SOURCE, build_rdvk.TREE, build_rdvk.DXVK / 'include/vulkan/include', build_rdvk.DXVK / 'include/spirv/include']
+    return [SOURCE, WORK / 'dxbc/src' if COMPAT_BUILD else build_rdvk.TREE,
+            build_rdvk.DXVK / 'include/vulkan/include', build_rdvk.DXVK / 'include/spirv/include']
 
 
 def compile_all(sources, flags, out, compiler):
@@ -162,6 +223,8 @@ def host_exe():
     global compiler_env
     compiler_env = None
     flags = ['-target', 'x86_64-windows-gnu', *COMMON_FLAGS, '-DNOMINMAX']
+    if COMPAT_BUILD:
+        flags += ['-DFROSTPUNK_RDVK_COMPAT']
     objects = compile_all(compiler_sources(), flags, WORK / 'host-obj', [zig(), 'c++'])
     exe = WORK / 'rdvk_shaderc.exe'
     subprocess.run([zig(), 'c++', '-target', 'x86_64-windows-gnu', *map(str, objects), '-o', str(exe)], check=True, capture_output=True)
@@ -174,6 +237,8 @@ def arm_exe():
     import build_rdvk   # DXVK's stand-in Windows headers, as the device library used them before
     flags = ['--target=aarch64-linux-android30', *COMMON_FLAGS, '-fPIE',
              '-I' + str(build_rdvk.DXVK / 'include/native/windows'), '-I' + str(build_rdvk.DXVK / 'include/native/directx')]
+    if COMPAT_BUILD:
+        flags += ['-DFROSTPUNK_RDVK_COMPAT']
     objects = compile_all(compiler_sources(), flags, WORK / 'arm-obj', [str(fb.BIN / 'clang++.exe')])
     exe = WORK / 'rdvk_shaderc-arm64'
     subprocess.run([str(fb.BIN / 'clang++.exe'), '--target=aarch64-linux-android30', '-fPIE', '-pie', '-static-libstdc++',
@@ -200,7 +265,7 @@ def build():
                     roles=len(roles), translator=result, compiler_messages=messages[:50],
                     game=dict(exe_sha256=json.loads((ROOT / 'port.json').read_text())['original_exe_sha256'],
                               common_idx_sha256=sha(game / 'common.idx'), common_dat_bytes=(game / 'common.dat').stat().st_size),
-                    sources={str(p.relative_to(ROOT)).replace('\\', '/'): sha(p) for p in compiler_sources() + [Path(__file__).resolve()]})
+                    sources=source_hashes())
     MANIFEST.write_text(json.dumps(manifest, indent=1) + '\n')
     print(json.dumps({k: manifest[k] for k in ('library_sha256', 'unique_dxbc', 'roles', 'translator')}, indent=1), flush=True)
     return OUTPUT
@@ -221,7 +286,7 @@ def ensure():
     """The library and its key; rebuilt when the translator sources or the game's index changed."""
     if MANIFEST.exists() and OUTPUT.exists():
         manifest = json.loads(MANIFEST.read_text())
-        current = {str(p.relative_to(ROOT)).replace('\\', '/'): sha(p) for p in compiler_sources() + [Path(__file__).resolve()]}
+        current = source_hashes()
         if (manifest.get('sources') == current and manifest.get('library_sha256') == sha(OUTPUT) and
                 manifest['game']['common_idx_sha256'] == sha(game_directory() / 'common.idx') and 'key' in manifest):
             return OUTPUT, int(manifest['key'], 16)
@@ -234,6 +299,9 @@ def add_to_apk(target):
     import zipfile
     library, _ = ensure()
     target.write(library, 'assets/' + ASSET, compress_type=zipfile.ZIP_STORED)
+    with profile(True):
+        library, _ = ensure()
+        target.write(library, 'assets/' + ASSET, compress_type=zipfile.ZIP_STORED)
 
 
 SHADER = struct.Struct('<QI16sIIIIBBHIIII')     # shaderlib.h Shader (64 bytes)
@@ -302,7 +370,7 @@ def validate():
             name, code = row
             path = Path(tmp) / (name + '.spv')
             path.write_bytes(code)
-            done = subprocess.run([str(validator), '--target-env', 'vulkan1.3', str(path)], capture_output=True, text=True)
+            done = subprocess.run([str(validator), '--target-env', 'vulkan1.1' if COMPAT_BUILD else 'vulkan1.3', str(path)], capture_output=True, text=True)
             return name, done.returncode, (done.stdout + done.stderr).strip()[:400]
         with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
             results = list(pool.map(one, rows))
@@ -341,18 +409,22 @@ def verify(serial):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--compat', action='store_true')
+    ap.add_argument('--work', type=Path, help='Isolated compatibility build directory')
     sub = ap.add_subparsers(dest='command', required=True)
     sub.add_parser('build')
     sub.add_parser('validate')
     p = sub.add_parser('verify')
     p.add_argument('serial')
     args = ap.parse_args()
-    if args.command == 'build':
-        build()
-    elif args.command == 'validate':
-        validate()
-    else:
-        verify(args.serial)
+    with profile(args.compat, args.work):
+        if args.command == 'build':
+            build()
+        elif args.command == 'validate':
+            if validate()['failed']:
+                raise SystemExit(1)
+        else:
+            verify(args.serial)
 
 
 if __name__ == '__main__':

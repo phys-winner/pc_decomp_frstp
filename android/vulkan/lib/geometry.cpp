@@ -36,7 +36,14 @@ std::atomic<bool> drawing{false};
 namespace {
 constexpr unsigned MIN_INDICES = 600;               /* 200 triangles: smaller ranges are not worth a job */
 constexpr size_t MAX_COPY_BYTES = size_t(48) << 20;  /* one buffer */
-constexpr size_t COPY_BUDGET = size_t(640) << 20;    /* all retained copies of static buffers */
+size_t copy_budget() {
+    static const size_t bytes = [] {
+        std::string value = property("debug.fp.rdvk_geometry_mb");
+        unsigned long mb = value.empty() ? (gpu.caps.vendor == 0x13b5 ? 64ul : 640ul) : strtoul(value.c_str(), nullptr, 0);
+        return size_t(std::min(mb, 640ul)) << 20;
+    }();
+    return bytes;
+}
 constexpr float DEFAULT_ERROR_PIXELS = 100.0f;
 constexpr uint32_t APPEND_ALIGNED = 0xFFFFFFFFu, TOPOLOGY_TRIANGLELIST = 4;
 
@@ -339,7 +346,7 @@ void init() {
     applied_pixels = want;
     primed = true;
     drawing.store(want > 0, std::memory_order_relaxed);
-    log("RDVK_GEOMETRY error_pixels=%.1f", double(want));
+    log("RDVK_GEOMETRY error_pixels=%.1f copy_budget_mb=%zu", double(want), copy_budget() >> 20);
 }
 
 void buffer_created(Buffer* buffer, const d3d::BUFFER_DESC& desc, const void* data) {
@@ -350,7 +357,7 @@ void buffer_created(Buffer* buffer, const d3d::BUFFER_DESC& desc, const void* da
         return;
     {
         std::lock_guard<std::mutex> guard(lock);
-        if (copy_bytes + desc.ByteWidth > COPY_BUDGET) return;
+        if (copy_bytes + desc.ByteWidth > copy_budget()) return;
         copy_bytes += desc.ByteWidth;   /* reserved; the copy is made without the lock (loader threads) */
     }
     const uint8_t* bytes = static_cast<const uint8_t*>(data);
@@ -554,7 +561,10 @@ void present() {
         drawing.store(want > 0, std::memory_order_relaxed);
     }
     if (!(want > 0)) return;
-    if (++stat_frame % 600 == 300)
+    ++stat_frame;
+    if (memory_stats_enabled() && stat_frame % 60 == 1)
+        log("RDVK_MEMORY reason=geometry copies_mb=%zu", copy_bytes >> 20);
+    if (stat_frame % 600 == 300)
         log("FP_GEOMETRY frame=%llu error=%.3f jobs=%llu ready=%llu skipped=%llu restored=%llu indices_before=%llu indices_after=%llu "
             "frame_indices_before=%llu frame_indices_after=%llu worker_ms=%llu copies_mb=%zu foreign_context=0",
             (unsigned long long)stat_frame, double(bound_of(want)), (unsigned long long)stat_jobs.load(), (unsigned long long)stat_ready.load(),

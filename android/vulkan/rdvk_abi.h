@@ -13,7 +13,7 @@
 #include <stddef.h>
 #include "cpu64.h"
 
-#define RDVK_ABI 3
+#define RDVK_ABI 4
 #define RDVK_HOOK_MAX 256
 /* Guest COM proxies of the library (D3D11-shaped objects the engine stores in its RD objects):
  * vtable slots are sentinel addresses RDVK_SENTINEL + (kind * 256 + slot) * 8, served by
@@ -50,6 +50,7 @@ typedef struct rdvk_host {
     int (*mobile_graphics_pc)(unsigned group);           /* launcher group FP_GFX_* is "PC" */
     int (*geometry_detail)(void);                        /* "Model detail": 0 auto, 1 full, 2..5 coarser */
     int (*object_highlight)(void);                       /* Graphics row "Object highlight" */
+    void (*sound_pool_trim)(void);                      /* game-thread scene checkpoint, no GPU locks */
 } rdvk_host;
 
 typedef struct rdvk_library {

@@ -43,13 +43,18 @@ final class TouchControls extends View {
     /** uptimeMillis of the last pinch commit (nativeCamera 10): the engine reports the camera unavailable
      *  for a frame after it, so a drag starting then must not become a mouse drag. */
     private static volatile long zoomCommitAt;
+    /* Context bits 16 temperature, 17 construction hover, 18 worker count,
+     * 19 passive HUD, 20 construction tab, 21 road aim; debug.fp.gesture gates them. */
     private static native int nativeContext(float x, float y);
     private static native long nativeSwipeTarget(float x,float y,int direction);
+    private static native long nativeTapTarget(float x,float y,int width,int height);
+    private static native boolean nativeTapValid(float x,float y);
     private static native int nativeConstructionView(float[] corners,char[] detail,int painter);
     private final Gesture gesture = new Gesture();
     private final Map<Integer, Runnable> keyReleases = new HashMap<>();
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
     private final android.content.SharedPreferences preferences;
+    private final DebugCommands developer;
     private static String loadingLabel="",controlsDescription="";
     private Runnable pointerRelease;
     private int buttons, timeSpeed = 1, timeBase;
@@ -72,7 +77,9 @@ final class TouchControls extends View {
     private final Runnable switchFanHold=()->{if(switchTouch&&switchSelection==-2)openSwitchFan();};
     /* Touch construction aims at the world below the screen centre and pans the camera under it. */
     private static final int CONSTRUCTION_OPEN=1<<28;
-    private static final int BUILD_ROAD=0,REMOVE_ROAD=1,CONFIRM=2,CANCEL=3;
+    private static final int BUILD_ROAD=0,REMOVE_ROAD=1,ROTATE=2,CONFIRM=3,CANCEL=4;
+    // Native label indices are independent of button order (street feedback remains 10..12).
+    private static final int[] CONSTRUCTION_LABELS={5,6,13,7,8};
     private static final Path CONSTRUCTION_OUTLINE=constructionOutline();
     private static final float[] CONSTRUCTION_CORNERS={-1,-1,1,-1,1,1,-1,1};
     private final Matrix constructionProjection=new Matrix();
@@ -92,6 +99,8 @@ final class TouchControls extends View {
             cancel();gamepadId=-1;invalidate();
         }
         int next=mode(centerX(),centerY());
+        developer.poll();
+        pollTextEditor();
         if(loading&&hasFrame&&(next&2048)==0){loading=false;invalidate();}
         updateCenterMode(next);
         if(((next^switchAnnouncedState)&(SWITCH_MENU|SWITCH_AVAILABLE))!=0){
@@ -107,6 +116,7 @@ final class TouchControls extends View {
         boolean touch=!loading&&!startupFailed&&!gamepadActive&&!mouseConstruction&&((Activity)getContext()).hasWindowFocus();
         if(touch!=touchAim&&nativeCamera(8,touch?1:0,0,0,0))touchAim=touch;
         boolean next=touch&&(state&2048)==0&&(state&1)!=0&&(state&SWITCH_MENU)==0
+            &&(state&(1<<22))==0
             &&((state&CONSTRUCTION_OPEN)!=0||painter!=0);
         int view=next?nativeConstructionView(nextConstructionQuad,streetDetailText,painter):0;
         boolean projected=(view&1)!=0;
@@ -144,13 +154,21 @@ final class TouchControls extends View {
         if (layer != null && overlay != null) layer.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
     }
     private View keyboard;
+    private TextInputDialog textDialog;
+    private boolean editorFocused;
     private volatile boolean keyboardVisible;
+    private void pollTextEditor(){
+        if(!nativeEditorActive()){editorFocused=false;return;}
+        if(!editorFocused&&!keyboardVisible&&pointerRelease==null&&((Activity)getContext()).hasWindowFocus()
+            &&TextInputDialog.nativeEnabled())showKeyboard();
+    }
     boolean textInputActive(){return keyboardVisible;}
     private static float imeVisibleFraction(boolean editor,boolean visible,int height,int bottom){
         if(!editor||!visible||height<=0)return 1;
         return Math.max(0,Math.min(1,1-bottom/(float)height));
     }
     private void updateImeViewport(android.view.WindowInsets insets){
+        if(textDialog!=null)return;
         boolean visible=insets!=null&&insets.isVisible(android.view.WindowInsets.Type.ime());
         int bottom=visible?insets.getInsets(android.view.WindowInsets.Type.ime()).bottom:0;
         nativeImeViewport(imeVisibleFraction(keyboardVisible,visible,getHeight(),bottom));
@@ -191,6 +209,14 @@ final class TouchControls extends View {
     }
     private void showKeyboard(){
         if(keyboard==null)return;
+        editorFocused=true;
+        if(textDialog!=null)return;
+        if(TextInputDialog.nativeEnabled()){
+            TextInputDialog dialog=TextInputDialog.create((Activity)getContext(),()->{
+                textDialog=null;keyboardVisible=false;nativeImeViewport(1);
+            },fraction->nativeImeViewport(fraction));
+            if(dialog!=null){textDialog=dialog;keyboardVisible=true;dialog.show();return;}
+        }
         keyboard.setFocusableInTouchMode(true);
         keyboardVisible=true;keyboard.requestFocus();
         keyboard.requestApplyInsets();
@@ -198,6 +224,7 @@ final class TouchControls extends View {
         input.restartInput(keyboard);input.showSoftInput(keyboard,android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
     }
     boolean hideKeyboard(){
+        if(textDialog!=null){textDialog.cancel();return true;}
         if(!keyboardVisible)return false;
         android.view.WindowInsets insets=keyboard.getRootWindowInsets();
         boolean visible=insets==null||insets.isVisible(android.view.WindowInsets.Type.ime());
@@ -216,6 +243,7 @@ final class TouchControls extends View {
         loadingLabel=preferences.getString("loading",initial);
         speedHintSeen=preferences.getBoolean("speed_hint_seen",false);
         System.loadLibrary("frostpunk_app");
+        developer=new DebugCommands((Activity)context,this);
         setContentDescription(controlsDescription);
         setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
     }
@@ -283,6 +311,11 @@ final class TouchControls extends View {
         nativePointer(pressed, cursorX / getWidth(), cursorY / getHeight(), wheel);
         if(placementCursor || gamepadActive) invalidate();
     }
+    /* Move the native mouse off a HUD control without touching a screen edge: the engine scrolls the
+     * camera while the cursor rests at an edge ("Screen edge movement delay"), and a cursor parked in the
+     * bottom-left corner kept the camera drifting down-left after a time-button hold and kept the
+     * controller out of its free mode, which blocked pinch zoom. The centre is world (or the active tool). */
+    private void parkPointer(){pointer(0,centerX(),centerY(),0);}
     private int mode(float x, float y) {
         return getWidth() > 0 && getHeight() > 0 ? nativeContext(x / getWidth(), y / getHeight()) : 0;
     }
@@ -357,19 +390,25 @@ final class TouchControls extends View {
         if (buttons != 0) pointer(0, cursorX, cursorY, 0);
     }
     private void click(int button) {
+        click(button,false);
+    }
+    private void click(int button,boolean freeze) {
         releasePointer();
         pointer(0,cursorX,cursorY,0);
+        final float clickX=cursorX,clickY=cursorY;
         final boolean editor=(mode(cursorX,cursorY)&32768)!=0;
         final boolean radial=(mode(cursorX,cursorY)&SWITCH_MENU)!=0;
+        final boolean temperature=(mode(cursorX,cursorY)&(1<<16))!=0;
         // The original UI must process hover before Down, and Down before Up.
         pointerRelease = new Runnable(){
             private long ticket=nativeClickToken();
             private int phase;
             @Override public void run(){
                 if(!nativeClickReady(ticket)){postDelayed(this,16);return;}
-                if(phase==0){pointer(button,cursorX,cursorY,0);ticket=nativeClickToken();phase=1;postDelayed(this,160);return;}
-                if(phase==1){pointer(0,cursorX,cursorY,0);if(editor||radial){ticket=nativeClickToken();phase=2;postDelayed(this,16);return;}}
-                pointerRelease=null;if(radial)switchMenu(false);if(editor&&nativeEditorActive())showKeyboard();
+                if(phase==0&&freeze&&!nativeTapValid(clickX/getWidth(),clickY/getHeight())){pointerRelease=null;return;}
+                if(phase==0){pointer(button,freeze?clickX:cursorX,freeze?clickY:cursorY,0);ticket=nativeClickToken();phase=1;postDelayed(this,temperature?16:160);return;}
+                if(phase==1){pointer(0,freeze?clickX:cursorX,freeze?clickY:cursorY,0);if(editor||radial||temperature){ticket=nativeClickToken();phase=2;postDelayed(this,16);return;}}
+                pointerRelease=null;if(temperature)parkPointer();if(radial)switchMenu(false);if(editor&&nativeEditorActive())showKeyboard();
                 // A menu click left the mouse on a card or button: the active tool returns to the centre cursor.
                 if(centerMode&&!gesture.active())postDelayed(TouchControls.this::recenter,16);
             }
@@ -399,9 +438,11 @@ final class TouchControls extends View {
         }
         keyReleases.clear();
     }
-    void close() { cancel(); removeCallbacks(loadingPoll); if (popup != null) popup.dismiss(); }
+    void close() { developer.close(); cancel(); hideKeyboard(); removeCallbacks(loadingPoll); if (popup != null) popup.dismiss(); }
     private void timeStart(float x, float y) {
         speedHintKnown();
+        // Keep the native mouse away from the time button throughout a hold/swipe.
+        parkPointer();
         int state = mode(x, y);
         if ((state & 256) != 0) timeSpeed = (state >> 9) & 3;
         timeVisible = true;
@@ -435,14 +476,17 @@ final class TouchControls extends View {
         }
         drawSwitchMenu(canvas);
         if(centerMode)drawConstruction(canvas);
-        if (placementCursor || gamepadActive) {
+        // Road icon belongs to the native scene. Keep an explicit aim above it in the final overlay.
+        boolean roadAim=centerMode&&(painterKind==2||painterKind==3)&&(mode(centerX(),centerY())&(1<<21))!=0;
+        if (placementCursor || gamepadActive || roadAim) {
+            float aimX=roadAim?centerX():cursorX,aimY=roadAim?centerY():cursorY;
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeWidth(dp(4)); paint.setColor(0xcc000000);
-            canvas.drawCircle(cursorX,cursorY,dp(9),paint);
+            canvas.drawCircle(aimX,aimY,dp(9),paint);
             paint.setStrokeWidth(dp(2)); paint.setColor(0xffffd68c);
-            canvas.drawCircle(cursorX,cursorY,dp(9),paint);
-            canvas.drawLine(cursorX-dp(15),cursorY,cursorX+dp(15),cursorY,paint);
-            canvas.drawLine(cursorX,cursorY-dp(15),cursorX,cursorY+dp(15),paint);
+            canvas.drawCircle(aimX,aimY,dp(9),paint);
+            canvas.drawLine(aimX-dp(15),aimY,aimX+dp(15),aimY,paint);
+            canvas.drawLine(aimX,aimY-dp(15),aimX,aimY+dp(15),paint);
             paint.setStyle(Paint.Style.FILL);
         }
         if (!timeVisible) return;
@@ -469,13 +513,28 @@ final class TouchControls extends View {
     }
     /* Right edge, under the world-map button and over the population box (scouts fold away meanwhile). */
     private float constructionX(){return getWidth()-dp(46);}
+    private boolean constructionButtonVisible(int index){
+        return centerMode&&(index!=ROTATE||painterKind==1)&&(index!=CONFIRM||painterKind!=0);
+    }
+    private int constructionRadius(){return dp(constructionButtonVisible(ROTATE)?22:25);}
+    private int constructionHitRadius(){return dp(constructionButtonVisible(ROTATE)?26:29);}
+    private float constructionIconScale(){return constructionButtonVisible(ROTATE)?22f/25f:1;}
     private float constructionY(int index){
+        boolean rotate=constructionButtonVisible(ROTATE);
+        if(rotate){
+            // Smaller controls fit below the menu and above the population panel's expand arrow.
+            float top=dp(76),available=Math.max(0,getHeight()-dp(95)-top);
+            float step=Math.min(dp(58),available/4);
+            return top+index*step;
+        }
+        // Preserve the original four-row layout exactly when there is no building preview.
         float top=Math.max(dp(88),getHeight()*.23f);
-        return top+index*dp(58)+(index>=CONFIRM?dp(14):0);
+        int row=index-(index>ROTATE?1:0);
+        return top+row*dp(58)+(index>=CONFIRM?dp(14):0);
     }
     private int constructionButtonAt(float x,float y){
         if(!centerMode)return -1;
-        for(int i=0;i<4;i++)if((i!=CONFIRM||painterKind!=0)&&Math.hypot(x-constructionX(),y-constructionY(i))<=dp(29))return i;
+        for(int i=0;i<CONSTRUCTION_LABELS.length;i++)if(constructionButtonVisible(i)&&Math.hypot(x-constructionX(),y-constructionY(i))<=constructionHitRadius())return i;
         return -1;
     }
     private void drawLabel(Canvas canvas,String text,float x,float y,boolean alignRight){
@@ -510,18 +569,22 @@ final class TouchControls extends View {
             paint.setStrokeWidth(dp(4.5f));paint.setColor(0xb8000000);canvas.drawPath(projectedOutline,paint);
             paint.setStrokeWidth(dp(2.3f));paint.setColor(0xfffafcff);canvas.drawPath(projectedOutline,paint);
         }
-        for(int i=0;i<4;i++){
-            if(i==CONFIRM&&painterKind==0)continue;
-            float x=constructionX(),y=constructionY(i);
+        for(int i=0;i<CONSTRUCTION_LABELS.length;i++){
+            if(!constructionButtonVisible(i))continue;
+            float x=constructionX(),y=constructionY(i),iconScale=constructionIconScale();
+            int radius=constructionRadius();
             boolean active=(i==BUILD_ROAD&&(painterKind==2||painterKind==3))||(i==REMOVE_ROAD&&painterKind==5);
             paint.setStyle(Paint.Style.FILL);
             paint.setColor(i==constructionPressed?0xf0526f7c:i==CONFIRM?0xeb27563a:i==CANCEL?0xeb5c2626:0xe614232d);
-            canvas.drawCircle(x,y,dp(25),paint);
-            paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(dp(active?3:1.5f));
-            paint.setColor(active?0xffffb04c:0xb4d7edf6);canvas.drawCircle(x,y,dp(25),paint);
+            canvas.drawCircle(x,y,radius,paint);
+            paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(dp(active?3:1.5f)*iconScale);
+            paint.setColor(active?0xffffb04c:0xb4d7edf6);canvas.drawCircle(x,y,radius,paint);
+            canvas.save();canvas.scale(iconScale,iconScale,x,y);
             drawConstructionIcon(canvas,i,x,y);
-            String hint=gameLabel(5+i), status=active?gameLabel(painterKind==3?12:10+i):"";
-            drawLabel(canvas,status.isEmpty()?hint:status,x-dp(31),y,true);
+            canvas.restore();
+            String hint=gameLabel(CONSTRUCTION_LABELS[i]), status=active?gameLabel(painterKind==3?12:i==REMOVE_ROAD?11:10):"";
+            // Keep the readable text size; scale its inset to match the smaller building controls.
+            drawLabel(canvas,status.isEmpty()?hint:status,x-dp(31*iconScale),y,true);
             if(active&&!streetDetail.isEmpty()){
                 String resources=streetDetail.replace("|_|"," ").replace('\r',' ').replace('\n',' ');
                 drawLabel(canvas,resources,x-dp(31),y+dp(25),true);
@@ -543,6 +606,12 @@ final class TouchControls extends View {
             drawRoadIcon(canvas,x-dp(3),y+dp(2),dp(9));
             paint.setStyle(Paint.Style.STROKE);paint.setStrokeCap(Paint.Cap.ROUND);paint.setStrokeWidth(dp(3));paint.setColor(0xffe2574a);
             canvas.drawLine(x+dp(4),y-dp(12),x+dp(13),y-dp(3),paint);canvas.drawLine(x+dp(13),y-dp(12),x+dp(4),y-dp(3),paint);
+        } else if(index==ROTATE){
+            paint.setStrokeWidth(dp(2.8f));float radius=dp(11);
+            canvas.drawArc(x-radius,y-radius,x+radius,y+radius,60,300,false,paint);
+            Path arrow=new Path();arrow.moveTo(x+radius-dp(5),y-dp(6));
+            arrow.lineTo(x+radius,y);arrow.lineTo(x+radius+dp(5),y-dp(6));
+            canvas.drawPath(arrow,paint);
         } else if(index==CONFIRM){
             paint.setStrokeWidth(dp(3.5f));Path check=new Path();
             check.moveTo(x-dp(11),y+dp(1));check.lineTo(x-dp(3),y+dp(9));check.lineTo(x+dp(12),y-dp(8));canvas.drawPath(check,paint);
@@ -601,6 +670,7 @@ final class TouchControls extends View {
             if(painterKind==5)cancelConstructionTool();
             else nativeCamera(9,4,0,0,0);
         }
+        else if(index==ROTATE)nativeCamera(11,0,0,0,0);
         else if(index==CONFIRM){if(getWidth()>0){pointer(0,centerX(),centerY(),0);click(1);}}
         else if(painterKind!=0)cancelConstructionTool();
         else if(!closeConstructionMenu())pulse(KeyEvent.KEYCODE_B);
@@ -874,9 +944,11 @@ final class TouchControls extends View {
         invalidate();return true;
     }
     private final class Gesture {
+        private boolean developerHold,tabSwipe,multiCameraAllowed;
+        private long tabTarget;
         private int first = -1, second = -1, maximum, context;
         private boolean multi, moved, drag, held, pan, timeline, building, settingSwipe, settingsScroll, controlDragging, controlEnding;
-        private float downX, downY, lastX, lastY, span, angle, turn, offset, settingX, settingY, controlX, controlY;
+        private float downX, downY, lastX, lastY, span, angle, turn, settingX, settingY, controlX, controlY;
         private int settingWanted,settingSent;
         private long started;
         private Runnable hold;
@@ -884,6 +956,7 @@ final class TouchControls extends View {
         boolean active(){return first>=0;}
         void cancel() {
             stopHold();
+            developerHold=tabSwipe=multiCameraAllowed=false;tabTarget=0;
             first = second = -1;
             maximum = context = 0;
             multi = moved = drag = held = pan = timeline = building = settingSwipe = settingsScroll = controlDragging = false;
@@ -892,6 +965,10 @@ final class TouchControls extends View {
         }
         private void stopHold() {
             if (hold != null) { removeCallbacks(hold); hold = null; }
+        }
+        private boolean openDeveloper(){
+            if(!developerHold||first<0||multi||moved||drag||pan||!developer.menuAt(downX/getWidth(),downY/getHeight()))return false;
+            held=true;performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);developer.show();return true;
         }
         private void rebase(MotionEvent event, int skip) {
             first = second = -1;
@@ -972,6 +1049,20 @@ final class TouchControls extends View {
             startControlDrag(1,origin,y,origin+x-downX,y);
         }
         private void moveSingle(float x, float y) {
+            if((context&(1<<17))!=0&&!centerTouch){
+                if(held){pointer(0,downX,downY,0);lastX=x;lastY=y;return;}
+                float dx=x-downX,dy=y-downY;
+                if(!tabSwipe&&Math.abs(dx)>dp(24)&&Math.abs(dx)>1.2f*Math.abs(dy)){
+                    long target=nativeSwipeTarget(downX/getWidth(),downY/getHeight(),dx<0?12:13);
+                    if((context&(1<<20))!=0){stopHold();tabSwipe=true;tabTarget=target;moved=true;}
+                }
+                if((context&(1<<20))!=0){
+                    if(Math.hypot(dx,dy)>dp(10)){moved=true;stopHold();}
+                    lastX=x;lastY=y;return;
+                }
+            }
+            // Worker adjustment requires a deliberate hold on the count, unlike settings rows.
+            if((context&(1<<18))!=0&&!settingSwipe){lastX=x;lastY=y;if(Math.hypot(x-downX,y-downY)>dp(10)){moved=true;held=true;stopHold();}return;}
             if(centerTouch){
                 // Construction: the finger moves the camera; the tool stays on the centre cursor.
                 if(!pan&&Math.hypot(x-downX,y-downY)>dp(10)){moved=true;pan=(context&1)!=0;}
@@ -984,6 +1075,7 @@ final class TouchControls extends View {
                 if(dx>dp(12)&&dx>1.2f*dy){stopHold();held=true;moved=true;timeline=true;timeStart(downX,downY);}
             }
             if (timeline) { timeMove(x); lastX = x; lastY = y; return; }
+            if((context&8)!=0){lastX=x;lastY=y;return;}
             if(settingSwipe){settingMove(x);lastX=x;lastY=y;return;}
             if(controlDragging){if(settingsScroll&&(context&32)==0)controlY+=y-lastY;else controlX+=x-lastX;lastX=x;lastY=y;return;}
             if((context&(8192|16384|64))!=0){
@@ -999,10 +1091,10 @@ final class TouchControls extends View {
             if ((context & 20) != 0 && (context & 2) == 0) {
                 if (Math.hypot(x - downX, y - downY) > dp(10)) {
                     moved=true;
-                    if((context & 16)!=0 && !drag){stopHold();drag=true;pointer(1,downX,downY-offset,0);}
+                    if((context & 16)!=0 && !drag){stopHold();drag=true;pointer(1,downX,downY,0);}
                     else if((context & 16)==0)stopHold();
                 }
-                pointer(drag ? 1 : 0, x, y - offset, 0);
+                pointer(drag ? 1 : 0, x, y, 0);
                 lastX = x; lastY = y; return;
             }
             if (!drag && !pan && !held && Math.hypot(x - downX, y - downY) > dp(10)) {
@@ -1017,7 +1109,7 @@ final class TouchControls extends View {
                 if (!pan) { drag = true; pointer((context & 4096) != 0 ? 2 : 1, downX, downY, 0); }
             }
             if (pan) camera(x - lastX, y - lastY, 0, 0);
-            else pointer(drag ? ((context & 4096) != 0 ? 2 : 1) : 0, x, held && (context & 2) == 0 ? y - dp(42) : y, 0);
+            else if((context&8)==0)pointer(drag ? ((context & 4096) != 0 ? 2 : 1) : 0, x, held && (context & 2) == 0 ? y - dp(42) : y, 0);
             lastX = x; lastY = y;
         }
         private void moveMulti(MotionEvent event) {
@@ -1033,7 +1125,7 @@ final class TouchControls extends View {
             if (building) {
                 nativeCamera(3, 0, 0, 0, delta);
                 if(centerMode)smoothZoom(zoom);
-            } else if ((context & 3) == 1) camera(0, 0, zoom, delta);
+            } else if (multiCameraAllowed) camera(0, 0, zoom, delta);
             span = distance; angle = radians;
         }
         boolean touch(MotionEvent event) {
@@ -1048,44 +1140,57 @@ final class TouchControls extends View {
             if (action == MotionEvent.ACTION_DOWN) {
                 TouchControls.this.cancel();
                 first = event.getPointerId(index); maximum = 1;
-                started = android.os.SystemClock.uptimeMillis();
+                started = event.getEventTime();
                 downX = lastX = event.getX(index); downY = lastY = event.getY(index);
                 contactStarts.put(first, new float[]{downX, downY});
                 context = mode(downX, downY);
+                developerHold=developer.menuAt(downX/getWidth(),downY/getHeight());
                 settingWanted=settingSent=0;controlEnding=false;
-                offset=dp((context >>> 16)&255);
                 centerTouch=centerMode&&(context&2)==0;
                 placementCursor=!centerTouch&&(context & 20)!=0 && (context & 2)==0;
                 if ((context & 2048) != 0) { cancel(); return true; }
                 if(centerTouch)return true;
-                pointer(0, downX, placementCursor ? downY-offset : downY, 0);
+                if((context&8)!=0)parkPointer();
+                else pointer(0, downX, downY, 0);
                 hold = () -> {
                     hold = null;
                     if (first >= 0 && !multi && !drag && !pan) {
                         held = true;
+                        if(developerHold){
+                            openDeveloper();
+                            return;
+                        }
                         if ((context & 8) != 0) { timeline = true; timeStart(lastX, lastY); }
                         else if((context&64)!=0)startSlider(lastX);
-                        else if((context&8192)!=0)startSetting(lastX);
-                        else if((context & 16)!=0 && (context & 2)==0){drag=true;pointer(1,lastX,lastY-offset,0);}
+                        else if((context&8192)!=0)startSetting((context&(1<<18))!=0?downX:lastX);
+                        else if((context & 16)!=0 && (context & 2)==0){drag=true;pointer(1,lastX,lastY,0);}
                         // Over the interface the hover goes exactly under the finger: it focuses that item and opens
                         // the tooltip a mouse hover shows (choices, laws, buildings); over the world it stays above it.
-                        else pointer(0, lastX, placementCursor ? lastY-offset : (context & 2) != 0 ? lastY : lastY-dp(42), 0);
+                        else pointer(0, lastX, placementCursor ? lastY : (context & 2) != 0 ? lastY : lastY-dp(42), 0);
                         performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
                     }
                 };
-                postDelayed(hold, (context & (8|64|8192))!=0 ? 100 : (context & 16)!=0 ? 160 : 450);
+                if((context&(1<<16))==0)postDelayed(hold, developerHold?Math.max(0,450-(android.os.SystemClock.uptimeMillis()-started)):(context&(1<<18))!=0?450:(context & (8|64|8192))!=0 ? 100 : (context & 16)!=0 ? 160 : 450);
             } else if (first < 0) return true;
             else if (action == MotionEvent.ACTION_POINTER_DOWN) {
                 stopHold(); releasePointer();
                 maximum = Math.max(maximum, event.getPointerCount());
                 contactStarts.put(event.getPointerId(index), new float[]{event.getX(index), event.getY(index)});
                 int multiContext = mode(lastX, lastY);
+                multiCameraAllowed=true;
+                boolean passiveContact=false;
+                for(int i=0;i<event.getPointerCount();++i){
+                    int contact=mode(event.getX(i),event.getY(i));
+                    passiveContact|=(contact&(1<<19))!=0;
+                    if((contact&1)==0||((contact&2)!=0&&((contact&(1<<19))==0||(contact&(64|8192|16384))!=0)))multiCameraAllowed=false;
+                }
+                if(multiCameraAllowed&&passiveContact)parkPointer();
                 building = (multiContext & 6) == 4;
                 if (!multi) android.util.Log.i("FrostpunkTouch", "multi start context=0x" + Integer.toHexString(context)
                     + " now=0x" + Integer.toHexString(multiContext) + " building=" + building + " center=" + centerMode
                     + " pointers=" + event.getPointerCount());
                 multi = true;
-                settingSwipe=controlDragging=settingsScroll=false;
+                settingSwipe=controlDragging=settingsScroll=tabSwipe=false;tabTarget=0;
                 timeEnd(); timeline = false;
                 rebase(event, -1);
             } else if (action == MotionEvent.ACTION_MOVE) {
@@ -1101,9 +1206,20 @@ final class TouchControls extends View {
             } else if (action == MotionEvent.ACTION_POINTER_UP) {
                 if (multi) { moveMulti(event); releasePointer(); if (maximum == 2) { nativeCamera(10, 0, 0, 0, 0); zoomCommitAt = android.os.SystemClock.uptimeMillis(); } rebase(event, index); }
             } else if (action == MotionEvent.ACTION_UP) {
+                // Input timestamps decide the boundary even when this UI thread has
+                // not yet run the timer. A genuine 450 ms hold must never become Pause.
+                if(developerHold&&event.getEventTime()-started>=450
+                        &&Math.hypot(event.getX(index)-downX,event.getY(index)-downY)<=dp(10)
+                        &&openDeveloper()){stopHold();return true;}
                 stopHold();
                 if(!multi)moveSingle(event.getX(index),event.getY(index));
-                if(settingSwipe)settingMove(event.getX(index));
+                if(tabSwipe)tabTarget=Math.abs(lastX-downX)<dp(24)?0:nativeSwipeTarget(downX/getWidth(),downY/getHeight(),lastX<downX?12:13);
+                if(tabSwipe&&tabTarget!=0){
+                    pointer(0,Float.intBitsToFloat((int)(tabTarget>>>32))*getWidth(),Float.intBitsToFloat((int)tabTarget)*getHeight(),0);
+                    click(1);performClick();
+                }
+                else if(tabSwipe||((context&(1<<20))!=0&&moved))releasePointer();
+                else if(settingSwipe)settingMove(event.getX(index));
                 else if(controlDragging)controlEnding=true;
                 else if(settingsScroll)releasePointer();
                 else if (maximum == 3 && !moved && android.os.SystemClock.uptimeMillis() - started <= 300)
@@ -1115,13 +1231,16 @@ final class TouchControls extends View {
                     if(!moved&&!pan&&painterKind==0){pointer(0,downX,downY,0);click(1);performClick();}
                 }
                 else {
-                    if (!drag && !held && !pan && !((context & 20) != 0 && moved)) {
-                        long target=nativeSwipeTarget(downX/getWidth(),downY/getHeight(),2);
+                    if (!drag && !held && !pan && !((context & 20) != 0 && moved)
+                        &&((context&8)==0||(!moved&&android.os.SystemClock.uptimeMillis()-started<100))) {
+                        long target=nativeTapTarget(downX/getWidth(),downY/getHeight(),getWidth(),getHeight());
                         if(target!=-1L){
+                            if((context&8)!=0)pointer(0,downX,downY,0);
                             if(target!=0)pointer(0,Float.intBitsToFloat((int)(target>>>32))*getWidth(),Float.intBitsToFloat((int)target)*getHeight(),0);
-                            click(1);performClick();
+                            click(1,target!=0);performClick();
                             if((context&32768)==0)hideKeyboard();
-                            if((context&8)!=0)postDelayed(TouchControls.this::showSpeedHint,450);
+                            if((context&8)!=0&&!moved&&!timeline&&android.os.SystemClock.uptimeMillis()-started<100)
+                                postDelayed(TouchControls.this::showSpeedHint,450);
                         }
                     }
                     else {

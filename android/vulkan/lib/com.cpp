@@ -9,6 +9,8 @@
 #include "present.h"
 #include "rdvk.h"
 #include "../ui_texture_shrink.h"
+#include "../texture_memory_defaults.h"
+#include <cstdio>
 
 namespace rdvk {
 namespace {
@@ -16,11 +18,22 @@ using namespace d3d;
 
 uint32_t frame_latency = 1;
 
-/* Interface art at a phone's resolution: the DXVK bridge's rules and filter
- * (android/vulkan/ui_texture_shrink.h), so both renderers make the same textures of the same game
- * files.  The engine reads the smaller size back through GetDesc, as it does under DXVK. */
+/* Interface art uses the DXVK bridge's eligibility rules and filter (ui_texture_shrink.h).
+ * The default limit preserves initial-art quality. The engine reads the smaller dimensions
+ * through GetDesc, as it does under DXVK. */
 bool create_ui_texture(const TEXTURE2D_DESC* d, const SUBRESOURCE_DATA* data, Texture** out, uint32_t* hr) {
+    if (font_creation_owner) return false;
     unsigned limit = fp_ui_texture::limit();
+    // An explicit shared UI limit always wins; the native override remains available.
+    if (property("debug.fp.ui_texture_limit").empty() && gpu.caps.vendor == 0x13b5) {
+        static const unsigned native_limit = [] {
+            std::string value = property("debug.fp.rdvk_ui_limit");
+            if (value.empty()) return FP_RDVK_UI_TEXTURE_LIMIT_DEFAULT;
+            unsigned long n = strtoul(value.c_str(), nullptr, 0);
+            return n ? unsigned(std::clamp(n, 256ul, 16384ul)) : 0u;
+        }();
+        limit = native_limit;
+    }
     if (!limit || !d || !data || !data->pSysMem) return false;
     if (!fp_ui_texture::candidate(d->Format, d->Width, d->Height, d->MipLevels, d->ArraySize, d->SampleDesc.Count, d->Usage,
                                   d->BindFlags, d->CPUAccessFlags, d->MiscFlags, limit))
@@ -36,7 +49,10 @@ bool create_ui_texture(const TEXTURE2D_DESC* d, const SUBRESOURCE_DATA* data, Te
     small.Height = h;
     SUBRESOURCE_DATA init{reinterpret_cast<uint64_t>(pixels.data()), w * 4, 0};
     *hr = create_texture(2, &small, &init, out);
-    if (*out) (*out)->shrink = uint8_t(times);
+    if (*out) {
+        (*out)->shrink = uint8_t(times);
+        (*out)->source_width = d->Width; (*out)->source_height = d->Height;
+    }
     static std::atomic<unsigned> shrunk{0};
     static std::atomic<uint64_t> saved_kb{0};
     uint64_t saved = (uint64_t(d->Width) * d->Height - uint64_t(w) * h) * 4 / 1024;
@@ -45,6 +61,41 @@ bool create_ui_texture(const TEXTURE2D_DESC* d, const SUBRESOURCE_DATA* data, Te
     if (n <= 8 || !(n & (n - 1)))
         log("RDVK_UI_TEXTURE_SHRINK n=%u %ux%u->%ux%u format=%u saved_mb_total=%.1f", n, d->Width, d->Height, w, h, d->Format,
             saved_kb.load() / 1024.0);
+    return true;
+}
+
+/* Experimental opt-in only: these descriptors also match font/glyph atlases.
+ * There is no semantic resource identity here to exclude fonts safely.
+ * Keep render targets, UAVs, CPU maps and array/cube data at their original dimensions.
+ * UpdateSubresource and GPU copies translate the atlas coordinates in Context. */
+bool create_runtime_atlas(const TEXTURE2D_DESC* d, const SUBRESOURCE_DATA* data, Texture** out, uint32_t* hr) {
+    if (font_creation_owner) return false;
+    static const unsigned limit = [] {
+        std::string value = property("debug.fp.rdvk_atlas_limit");
+        if (value.empty()) return FP_RDVK_RUNTIME_ATLAS_DEFAULT;
+        unsigned long n = strtoul(value.c_str(), nullptr, 0);
+        return n ? unsigned(std::clamp(n, 256ul, 16384ul)) : 0u;
+    }();
+    if (!d || data || !limit || d->Usage != USAGE_DEFAULT ||
+        !fp_ui_texture::candidate(d->Format, d->Width, d->Height, d->MipLevels, d->ArraySize,
+            d->SampleDesc.Count, d->Usage, d->BindFlags, d->CPUAccessFlags, d->MiscFlags, limit)) return false;
+    VkFormatProperties props{};
+    vk.vkGetPhysicalDeviceFormatProperties(gpu.physical, format(d->Format).image, &props);
+    constexpr auto needed = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+    if ((props.optimalTilingFeatures & needed) != needed) return false;
+    TEXTURE2D_DESC small = *d;
+    unsigned times = 0;
+    while (std::max(small.Width, small.Height) > limit) {
+        small.Width = std::max(1u, small.Width / 2); small.Height = std::max(1u, small.Height / 2); ++times;
+    }
+    *hr = create_texture(2, &small, nullptr, out);
+    if (*out) {
+        (*out)->shrink = uint8_t(times);
+        (*out)->runtime_atlas = true;
+        (*out)->source_width = d->Width; (*out)->source_height = d->Height;
+        log("RDVK_RUNTIME_ATLAS %ux%u->%ux%u dxgi=%u saved_kb=%llu", d->Width, d->Height, small.Width, small.Height,
+            d->Format, (unsigned long long)((uint64_t(d->Width) * d->Height - uint64_t(small.Width) * small.Height) * 4 >> 10));
+    }
     return true;
 }
 
@@ -110,7 +161,8 @@ bool device_call(CPU* c, unsigned slot) {
         Texture* t = nullptr;
         uint32_t hr = HR_S_OK;
         auto* data = reinterpret_cast<const SUBRESOURCE_DATA*>(arg(c, 2));
-        if (slot != 5 || !create_ui_texture(reinterpret_cast<const TEXTURE2D_DESC*>(arg(c, 1)), data, &t, &hr))
+        if (slot != 5 || (!create_ui_texture(reinterpret_cast<const TEXTURE2D_DESC*>(arg(c, 1)), data, &t, &hr) &&
+            !create_runtime_atlas(reinterpret_cast<const TEXTURE2D_DESC*>(arg(c, 1)), data, &t, &hr)))
             hr = create_texture(slot - 3, reinterpret_cast<const void*>(arg(c, 1)), data, &t);
         out_ptr(arg(c, 3), t); c->rax = hr; return true;
     }
@@ -174,8 +226,9 @@ void adapter_desc(uint64_t out, bool desc1) {
     const char* name = gpu.caps.name;
     for (int i = 0; i < 127 && name[i]; ++i) d.Description[i] = uint16_t(uint8_t(name[i]));
     d.VendorId = gpu.caps.vendor; d.DeviceId = gpu.caps.device_id;
-    /* Video memory: 2 GiB dedicated and 4 GiB shared, as the first native device reported (the
-     * engine sizes its texture budget from it, and the memory measurements were made with it).
+    /* Keep the established 2 GiB / 4 GiB report by default: V4 found no useful
+     * reduction from 256/256 and an allowance-only run stalled. Small-budget
+     * reporting remains an explicit diagnostic on <=8 GiB devices.
      * debug.fp.rdvk_vram_mb=N overrides the dedicated size; =heap reports the device heaps as
      * DXVK does (dxgi_adapter.cpp). */
     VkDeviceSize device_memory = 0, shared_memory = 0;
@@ -189,7 +242,17 @@ void adapter_desc(uint64_t out, bool desc1) {
     if (device_memory && !(device_memory & 0xffffffffull)) device_memory -= adjustment;
     if (shared_memory && !(shared_memory & 0xffffffffull)) shared_memory -= adjustment;
     std::string forced = property("debug.fp.rdvk_vram_mb");
-    if (forced != "heap") { device_memory = 2048ull << 20; shared_memory = 4096ull << 20; }
+    std::string small_budget = property("debug.fp.rdvk_small_budget");
+    bool request_small = small_budget.empty() ? FP_C3_SMALL_BUDGET_DEFAULT != 0 : small_budget == "1";
+    if (forced != "heap") {
+        device_memory = 2048ull << 20; shared_memory = 4096ull << 20;
+        if (forced.empty() && request_small) {
+            unsigned long long kib=0; char line[128];
+            FILE* f=fopen("/proc/meminfo", "re");
+            if(f){while(fgets(line,sizeof(line),f))if(sscanf(line,"MemTotal: %llu",&kib)==1)break;fclose(f);}
+            if(fp_c3_use_small_budget(kib,1)){device_memory=VkDeviceSize(FP_C3_REPORTED_VRAM_DEFAULT)<<20;shared_memory=device_memory;}
+        }
+    }
     if (!forced.empty() && atoll(forced.c_str()) > 0) device_memory = VkDeviceSize(atoll(forced.c_str())) << 20;
     static bool logged = false;
     if (!logged) {

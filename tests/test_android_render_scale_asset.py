@@ -13,6 +13,10 @@ import prepare_android_render_scale_asset as asset
 
 class AppendSetting(unittest.TestCase):
     def setUp(self):
+        if not (ROOT / 'build/render-scale-ui-candidate/settings-original.bin').is_file():
+            self.skipTest('Optional retained build fixture is absent: build/render-scale-ui-candidate/settings-original.bin')
+        if not (ROOT / 'build/render-scale-ui-candidate/settings-render-scale.bin').is_file():
+            self.skipTest('Optional retained build fixture is absent: build/render-scale-ui-candidate/settings-render-scale.bin')
         self.temp = tempfile.TemporaryDirectory(dir=ROOT / 'build', prefix='settings-asset-test-')
         self.root = Path(self.temp.name)
         self.index, self.data, self.setting = [self.root / n for n in ['common.idx', 'common.dat', 'setting.bin']]

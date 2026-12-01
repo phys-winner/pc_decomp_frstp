@@ -577,6 +577,16 @@ def port_settings_patch(text):
             if text.count(before) != 1:
                 raise ValueError('port settings row 33 anchor drifted: ' + before[:60])
             text = text.replace(before, after, 1)
+    # Row 34: save only after the asynchronous localized stability warning is accepted.
+    text = text.replace('R32(c->rcx)<=33u', 'R32(c->rcx)<=34u')
+    text = text.replace('R32(c->rbx)<=32u', 'R32(c->rbx)<=33u')
+    if '#include "port_tessellation.inc"' not in text:
+        text = text.replace('#include "port_help.inc"', '#include "port_help.inc"\n#include "port_tessellation.inc"', 1)
+        anchor = '        fp_port_setting_effects(c,R32(c->rbx)+1u,rd32(c->rsp+0x50u));\n'
+        if text.count(anchor) != 1:
+            raise ValueError('tessellation setter anchor drifted')
+        text = text.replace(anchor, anchor + '        if(R32(c->rbx)+1u==FP_SETTING_TESSELLATION)fp_port_tessellation_warning(c);\n', 1)
+
     return text
 
 

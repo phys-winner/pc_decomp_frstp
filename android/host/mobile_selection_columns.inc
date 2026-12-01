@@ -60,6 +60,13 @@ static float selection_workers_edge(uint64_t child){
     if(!(extent>0)||!(scale>0)||!(inner>0))return 0;
     return rdss(child+0xc4)+rdss(child+0xd4)*scale+(rdss(content+0xc4)+rdss(page+0xc4)+rdss(details+0xc4)+extent*inner)*scale;
 }
+/* Globally unique Q-number bits (Qn = 1u << (n-1)); unset/0 enables all. */
+#define SELECTION_FIX_Q16 (1u << 15)
+#define SELECTION_FIX_Q18 (1u << 17)
+#define SELECTION_FIX_Q20 (1u << 19)
+#define SELECTION_FIX_Q31 (1u << 30)
+#define SELECTION_FIX_Q30 (1u << 29)
+static unsigned selection_fix_on(unsigned bit){return applied_scale>100&&!(selection_fix_disabled()&bit);}
 static unsigned selection_columns(CPU *cpu,uint64_t node,unsigned depth,float *height,unsigned apply){
     if(depth>5||(rd32(node+0x1e0)&2))return 0;
     const char *name=(const char*)(uintptr_t)rd64(node+0x1d8);unsigned found=0;
@@ -82,7 +89,8 @@ static unsigned selection_columns(CPU *cpu,uint64_t node,unsigned depth,float *h
             // Tabs extend above their pane; reserve their full touch row inside the backplate.
             if(mobile){padding[0]=342; padding[2]=36;
                 {static float logged=-1;if(fabsf(base->padding[3]-logged)>.01f){logged=base->padding[3];fprintf(stderr,"FP_SELECTION_PADDING bottom=%.1f\n",logged);}}
-                padding[3]=fminf(padding[3],12);}  /* the PC column's empty foot would cost the phone page a fifth of its room */
+                padding[3]=fminf(padding[3],12);
+                if(selection_fix_on(SELECTION_FIX_Q31))padding[2]=14;}  /* Q31: keep a top inset without an empty tab row */
             float body_height=padding[2],drawn=0;unsigned body_count=0,budget=3000;
             count=0;
             for(uint64_t child=rd64(node+0x220);child&&count++<128;child=rd64(child+0x240)){
@@ -98,6 +106,13 @@ static unsigned selection_columns(CPU *cpu,uint64_t node,unsigned depth,float *h
                 if(mobile){float workers=selection_workers_edge(child);if(isfinite(workers)&&workers<2000)drawn=fmaxf(drawn,workers);}
             }
             if(mobile&&drawn>0)body_height=drawn;
+            /* A fixed screen-bounded frame avoids feeding the active page's animation/measure
+             * into the next frame. The existing screen cap below selection_columns owns the limit. */
+            if((selection_fix_on(SELECTION_FIX_Q30)&&!strcmp(name,"GENERATOR_SUBPANEL"))||selection_fix_on(SELECTION_FIX_Q20)){
+                uint64_t tabs=selection_named_child(node,"TAB_CONTROLLER"),content=tabs?selection_named_child(tabs,"CONTENT"):0;
+                if((selection_fix_on(SELECTION_FIX_Q30)&&!strcmp(name,"GENERATOR_SUBPANEL"))||
+                   (selection_fix_on(SELECTION_FIX_Q20)&&content&&selection_named_child(content,"EXT_TAB_WORKER_DETAILS")))body_height=1000;
+            }
             selection_pad_bottom=padding[3];
             *height=fmaxf(*height,fmaxf(mobile?rdss(header+0x104)*rdss(header+0xf4):0,body_height+padding[3]));
             if(apply){

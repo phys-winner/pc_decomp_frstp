@@ -19,7 +19,7 @@ static pthread_mutex_t save_mutex = PTHREAD_MUTEX_INITIALIZER;
 static _Atomic uint32_t output_scale = 50, mobile_effects = 1;
 static _Atomic uint32_t switch_graphics = 1;
 static _Atomic uint32_t object_highlight = 1, ui_scale = 200, debug_menu = 0;
-static _Atomic uint32_t touch_offset = 64, upscaler = 0;
+static _Atomic uint32_t upscaler = 0;
 static _Atomic uint32_t switch_ui = 1, switch_ui_active;
 static _Atomic uint32_t frame_limit,display_limit=60;
 static _Atomic uint32_t model_detail = 5;
@@ -29,10 +29,10 @@ static int building_quality_chosen;
 static _Atomic uint32_t building_quality = 0;
 static int free_building_chosen;
 static _Atomic uint32_t free_building = 1;
+static _Atomic uint32_t tessellation = 1, tessellation_pending;
 static _Atomic uint32_t output_native_w, output_native_h;
 static uint32_t frame_rates[FP_MAX_FRAME_LIMITS]={30,60},frame_rate_count=2;
 static pthread_mutex_t rates_mutex=PTHREAD_MUTEX_INITIALIZER;
-extern void fp_mobile_debug_menu_request(void) __attribute__((weak));
 extern void frostpunk_android_request_frame_rate(uint32_t) __attribute__((weak));
 
 uint32_t fp_port_frame_rates(uint32_t rates[FP_MAX_FRAME_LIMITS]){
@@ -207,6 +207,10 @@ static void apply_memory_mode(void) {
 }
 
 void fp_port_settings_load(const char *directory) {
+    const char *driver = getenv("FROSTPUNK_VULKAN_DRIVER");
+    atomic_store(&tessellation, !driver || (strcmp(driver,"panvk") && strcmp(driver,"turnip")));
+    atomic_store(&tessellation_pending, 0);
+    atomic_store(&debug_menu, 0);
     const char *graphics = getenv("PORT_OPTION_SWITCH_GRAPHICS");
     atomic_store(&switch_graphics, !graphics || strcmp(graphics, "0"));
     /* The Switch interface is opt-in since 2026-11-14.  Earlier builds wrote "switch_ui=1" with every
@@ -230,10 +234,11 @@ void fp_port_settings_load(const char *directory) {
         else if (sscanf(line, "mobile_effects=%u", &value) == 1 && value <= 1) atomic_store(&mobile_effects, value);
         else if (sscanf(line, "object_highlight=%u", &value) == 1 && value <= 1) atomic_store(&object_highlight, value);
         else if (sscanf(line, "ui_scale=%u", &value) == 1 && value >= 100 && value <= 200 && value % 10 == 0) atomic_store(&ui_scale, value);
-        else if (sscanf(line, "touch_offset=%u", &value) == 1 && value <= 128 && value % 16 == 0) atomic_store(&touch_offset, value);
+        else if (sscanf(line, "debug_menu=%u", &value) == 1 && value <= 1) atomic_store(&debug_menu, value);
         else if (sscanf(line, "upscaler=%u", &value) == 1 && value <= 2) atomic_store(&upscaler, value);
         else if (sscanf(line, "frame_limit=%u", &value) == 1) set_frame_rate(value);
         else if (sscanf(line, "switch_interface=%u", &value) == 1 && value <= 1) atomic_store(&switch_ui, value);
+        else if (sscanf(line, "tessellation=%u", &value) == 1 && value <= 1) atomic_store(&tessellation, value);
         else if (sscanf(line, "model_detail=%u", &value) == 1 && value <= 5) atomic_store(&model_detail, value);
         else if (sscanf(line, "building_quality=%u", &value) == 1 && value <= 4) {
             atomic_store(&building_quality, value);
@@ -259,16 +264,17 @@ static void save(void) {
     FILE *file = fopen(temporary, "we");
     int ok = file != NULL;
     if (ok) {
-        ok = fprintf(file, "output_scale=%u\nmobile_effects=%u\nobject_highlight=%u\nui_scale=%u\ndebug_menu=%u\ntouch_offset=%u\nupscaler=%u\nframe_limit=%u\nswitch_interface=%u\nmodel_detail=%u\n",
+        ok = fprintf(file, "output_scale=%u\nmobile_effects=%u\nobject_highlight=%u\nui_scale=%u\ndebug_menu=%u\nupscaler=%u\nframe_limit=%u\nswitch_interface=%u\nmodel_detail=%u\n",
                      (unsigned)atomic_load(&output_scale), (unsigned)atomic_load(&mobile_effects),
                      (unsigned)atomic_load(&object_highlight), (unsigned)atomic_load(&ui_scale),
-                     (unsigned)atomic_load(&debug_menu), (unsigned)atomic_load(&touch_offset),
+                     (unsigned)atomic_load(&debug_menu),
                      (unsigned)atomic_load(&upscaler),(unsigned)atomic_load(&frame_limit),
                      (unsigned)atomic_load(&switch_ui), (unsigned)atomic_load(&model_detail)) > 0;
         if (ok && building_quality_chosen)
             ok = fprintf(file, "building_quality=%u\n", (unsigned)atomic_load(&building_quality)) > 0;
         if (ok && free_building_chosen)
             ok = fprintf(file, "free_building=%u\n", (unsigned)atomic_load(&free_building)) > 0;
+        if (ok) ok = fprintf(file, "tessellation=%u\n", (unsigned)atomic_load(&tessellation)) > 0;
         ok = fflush(file) == 0 && ok;
         ok = fsync(fileno(file)) == 0 && ok;
         ok = fclose(file) == 0 && ok;
@@ -286,19 +292,43 @@ uint32_t fp_port_setting_get(uint32_t id) {
     if (id == FP_SETTING_OBJECT_HIGHLIGHT) return atomic_load(&object_highlight);
     if (id == FP_SETTING_UI_SCALE) return atomic_load(&ui_scale);
     if (id == FP_SETTING_DEBUG_MENU) return atomic_load(&debug_menu);
-    if (id == FP_SETTING_TOUCH_OFFSET) return atomic_load(&touch_offset);
     if (id == FP_SETTING_UPSCALER) return atomic_load(&upscaler);
     if (id == FP_SETTING_FRAME_LIMIT) return atomic_load(&frame_limit);
     if (id == FP_SETTING_SWITCH_UI) return atomic_load(&switch_ui);
     if (id == FP_SETTING_MODEL_DETAIL) return atomic_load(&model_detail);
     if (id == FP_SETTING_BUILDING_MODELS) return building_quality_shown();
     if (id == FP_SETTING_FREE_BUILDING) return atomic_load(&free_building);
+    if (id == FP_SETTING_TESSELLATION) return atomic_load(&tessellation);
     return 0;
 }
 
 int fp_port_free_building_pending(void) { return !free_building_chosen; }
 
+int fp_port_tessellation_pending(void) { return atomic_load(&tessellation_pending); }
+
+static void tessellation_changed(void) {
+    const char *driver=getenv("FROSTPUNK_VULKAN_DRIVER");
+    fprintf(stderr,"FP_TESSELLATION row=%u driver=%s change=1 restart=1\n",
+            (unsigned)atomic_load(&tessellation),driver?driver:"system");
+    save();
+}
+
+__attribute__((visibility("default"))) void frostpunk_tessellation_answer(int confirmed) {
+    if (!atomic_exchange(&tessellation_pending,0) || !confirmed) return;
+    atomic_store(&tessellation,1);
+    tessellation_changed();
+}
+
 void fp_port_setting_set(uint32_t id, uint32_t value) {
+    if (id == FP_SETTING_TESSELLATION && value <= 1) {
+        if (value && !atomic_load(&tessellation)) {
+            atomic_store(&tessellation_pending,1);
+            return;
+        }
+        atomic_store(&tessellation_pending,0);
+        if (atomic_exchange(&tessellation,value) != value) tessellation_changed();
+        return;
+    }
     if (id == FP_SETTING_UI_SCALE && value > 100 && !resource_available("FROSTPUNK_PORT_DATA")) value = 100;
     if (id == FP_SETTING_SWITCH_UI && value && !resource_available("FROSTPUNK_SWITCH_DATA")) value = 0;
     if (id == FP_SETTING_OUTPUT_SCALE && valid_scale(value)) atomic_store(&output_scale, value);
@@ -306,12 +336,10 @@ void fp_port_setting_set(uint32_t id, uint32_t value) {
     else if (id == FP_SETTING_OBJECT_HIGHLIGHT && value <= 1) atomic_store(&object_highlight, value);
     else if (id == FP_SETTING_UI_SCALE && value >= 100 && value <= 200 && value % 10 == 0) atomic_store(&ui_scale, value);
     else if (id == FP_SETTING_DEBUG_MENU && value <= 1) {
-        atomic_store(&debug_menu, 0);
-        if(value && fp_mobile_debug_menu_request)fp_mobile_debug_menu_request();
+        atomic_store(&debug_menu, value);
     }
     /* The translated setter opens help with the game's active localization. */
     else if (id == FP_SETTING_GESTURE_HELP && value <= 1) return;
-    else if (id == FP_SETTING_TOUCH_OFFSET && value <= 128 && value % 16 == 0) atomic_store(&touch_offset, value);
     else if (id == FP_SETTING_UPSCALER && value <= 2) atomic_store(&upscaler, value);
     else if (id == FP_SETTING_SWITCH_UI && value <= 1) atomic_store(&switch_ui, value);
     else if (id == FP_SETTING_FRAME_LIMIT && set_frame_rate(value)){

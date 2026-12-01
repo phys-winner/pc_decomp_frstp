@@ -111,7 +111,7 @@ def main():
     text=text.replace(old,new)
     text=text.replace('return type == BackendType::Playback || type == BackendType::Capture;','return type == BackendType::Playback; /* Capture is not exposed by this playback-only port. */')
     patch(backend,before,text)
-    cfg=json.loads((ROOT/"port.json").read_text());sdk=Path(cfg["android_sdk"]);ndk=sdk/"ndk"/cfg["android_ndk_version"];cmake=sdk/"cmake/3.22.1/bin/cmake.exe";ninja=cmake.parent/"ninja.exe";compiler=ndk/"toolchains/llvm/prebuilt/windows-x86_64/bin/clang++.exe"
+    cfg=json.loads((ROOT/"port.json").read_text());sdk=Path(cfg["android_sdk"]);ndk=sdk/"ndk"/cfg["android_ndk_version"];cmake=sdk/"cmake/4.1.2/bin/cmake.exe";ninja=cmake.parent/"ninja.exe";compiler=ndk/"toolchains/llvm/prebuilt/windows-x86_64/bin/clang++.exe"
     project=OUT/"project";project.mkdir(exist_ok=True);audio=ROOT/"android/audio"
     project_text=f'''cmake_minimum_required(VERSION 3.22.1)
 project(FrostpunkNativeAudio LANGUAGES C CXX)
@@ -130,12 +130,12 @@ target_link_options(native_audio_probe PRIVATE "-Wl,-z,max-page-size=16384")
 ''';(project/"CMakeLists.txt").write_text(project_text)
     options={"ALSOFT_UTILS":"OFF","ALSOFT_EXAMPLES":"OFF","ALSOFT_INSTALL":"OFF","ALSOFT_INSTALL_CONFIG":"OFF","ALSOFT_INSTALL_HRTF_DATA":"OFF","ALSOFT_INSTALL_AMBDEC_PRESETS":"OFF","ALSOFT_INSTALL_EXAMPLES":"OFF","ALSOFT_INSTALL_UTILS":"OFF","ALSOFT_EAX":"OFF","ALSOFT_CPUEXT_NEON":"ON","ALSOFT_REQUIRE_NEON":"ON","ALSOFT_BACKEND_OBOE":"ON","ALSOFT_REQUIRE_OBOE":"ON","ALSOFT_EMBED_HRTF_DATA":"ON","ALSOFT_UPDATE_BUILD_VERSION":"OFF"}
     for name in ["PIPEWIRE","PULSEAUDIO","ALSA","OSS","SOLARIS","SNDIO","WASAPI","DSOUND","WINMM","JACK","COREAUDIO","OPENSL","PORTAUDIO","SDL3","SDL2","WAVE"]:options["ALSOFT_BACKEND_"+name]="OFF"
-    build=OUT/"cmake";command=[cmake,"-S",project,"-B",build,"-G","Ninja","-DCMAKE_MAKE_PROGRAM="+str(ninja),"-DCMAKE_TOOLCHAIN_FILE="+str(ndk/"build/cmake/android.toolchain.cmake"),"-DANDROID_ABI=arm64-v8a","-DANDROID_PLATFORM=android-30","-DANDROID_STL=c++_shared","-DCMAKE_BUILD_TYPE=Release",*[f"-D{k}={v}"for k,v in options.items()]]
+    build=OUT/"cmake";command=[cmake,"--fresh","-S",project,"-B",build,"-G","Ninja","-DCMAKE_MAKE_PROGRAM="+str(ninja),"-DCMAKE_TOOLCHAIN_FILE="+str(ndk/"build/cmake/android.toolchain.cmake"),"-DANDROID_ABI=arm64-v8a","-DANDROID_PLATFORM=android-30","-DANDROID_STL=c++_shared","-DCMAKE_BUILD_TYPE=Release",*[f"-D{k}={v}"for k,v in options.items()]]
     own_sources=[Path(__file__),audio/"metrics.h",audio/"metrics.cpp",audio/"native_probe.cpp",openal/"provenance.json",oboe/"provenance.json"]
     own_pins={str(p.relative_to(ROOT)):sha(p)for p in own_sources}
     overlay_pins={str(p.relative_to(OUT)):sha(p)for directory in [alsource,osource]for p in directory.rglob('*')if p.is_file()}
     configure=checked(command);(OUT/"configure.log").write_text(configure);print("Native audio configure PASS; building OpenAL+Oboe AAudio/NEON",flush=True)
-    build_stdout=checked([cmake,"--build",build,"--target","OpenAL","native_audio_probe","--parallel","8"]);(OUT/"build.log").write_text(build_stdout)
+    build_stdout=checked([cmake,"--build",build,"--target","OpenAL","native_audio_probe","--parallel","3"]);(OUT/"build.log").write_text(build_stdout)
     library=build/"openal/libopenal.so";probe=build/"native_audio_probe"
     if not library.exists()or not probe.exists():raise RuntimeError("Native audio build outputs missing")
     config=(build/"openal/config_simd.h").read_text()+(build/"openal/config_backends.h").read_text()
@@ -152,7 +152,7 @@ target_link_options(native_audio_probe PRIVATE "-Wl,-z,max-page-size=16384")
     (licenses/"SOURCE-PROVENANCE.txt").write_text("OpenAL Soft1.25.2 "+REVISION+"\nhttps://github.com/kcat/openal-soft/releases/tag/1.25.2\nOboe1.11.0 "+OBOE_REVISION+"\nhttps://github.com/google/oboe/releases/tag/1.11.0\nOriginal source archives, private overlay changes, and exact build recipe are retained in this project's reference/openal-soft, reference/oboe, and tools/build_native_audio.py.\n")
     upstream("openal-soft",REVISION);upstream("oboe",OBOE_REVISION)
     if any(sha(ROOT/name)!=digest for name,digest in own_pins.items())or any(sha(OUT/name)!=digest for name,digest in overlay_pins.items()):raise RuntimeError("Native audio source/overlay changed during build")
-    report=dict(timestamp_utc=datetime.now(timezone.utc).isoformat(),source_sha256=own_pins,overlay_source_sha256=overlay_pins,OpenAL=ai,Oboe=oi,overlay_changes=patches,cmake_options=options,compiler_sha256=sha(compiler),configure_command=[str(x)for x in command],build_command=[str(x)for x in [cmake,"--build",build,"--target","OpenAL","native_audio_probe","--parallel","8"]],strip_command=[str(strip),"--strip-unneeded",str(runtime/"libopenal.so")],library_sha256=sha(runtime/"libopenal.so"),library_bytes=(runtime/"libopenal.so").stat().st_size,unstripped_library_bytes=library.stat().st_size,fixture_sha256=sha(probe),runtime_files={p.name:sha(p)for p in runtime.iterdir()if p.is_file()},licenses={p.name:sha(p)for p in licenses.iterdir()if p.is_file()},AArch64=True,NEON=True,AAudio_only=True,capture_exposed=False,null_wave_OpenSL_available=False,native_Win64_redirect_implemented=False,game_boot_proven=False)
+    report=dict(timestamp_utc=datetime.now(timezone.utc).isoformat(),source_sha256=own_pins,overlay_source_sha256=overlay_pins,OpenAL=ai,Oboe=oi,overlay_changes=patches,cmake_options=options,compiler_sha256=sha(compiler),configure_command=[str(x)for x in command],build_command=[str(x)for x in [cmake,"--build",build,"--target","OpenAL","native_audio_probe","--parallel","3"]],strip_command=[str(strip),"--strip-unneeded",str(runtime/"libopenal.so")],library_sha256=sha(runtime/"libopenal.so"),library_bytes=(runtime/"libopenal.so").stat().st_size,unstripped_library_bytes=library.stat().st_size,fixture_sha256=sha(probe),runtime_files={p.name:sha(p)for p in runtime.iterdir()if p.is_file()},licenses={p.name:sha(p)for p in licenses.iterdir()if p.is_file()},AArch64=True,NEON=True,AAudio_only=True,capture_exposed=False,null_wave_OpenSL_available=False,native_Win64_redirect_implemented=False,game_boot_proven=False)
     if args.run:
         adb=[sdk/"platform-tools/adb.exe","-s",cfg["device"]];remote="/data/local/tmp/frostpunk/native-audio";checked([*adb,"shell","mkdir","-p",remote])
         for p in [probe,*runtime.iterdir()]:checked([*adb,"push",p,remote+"/"+p.name])

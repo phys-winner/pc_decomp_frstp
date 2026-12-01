@@ -8,7 +8,10 @@ static const char *const overlay_label_keys[]={
     "UI/Buttons/ClickToSearch","UI/Tooltips/MainScreenButtons/BookOfLaws","UI/Tooltips/MainScreenButtons/TechnologyTree",
     "UI/OtherPanels/ConstructionPanel/BuildStreet","UI/OtherPanels/ConstructionPanel/DemolishStreet",
     "UI/Buttons/Ok","UI/Menu/Buttons/Cancel","UI/OtherPanels/ConstructionPanel/DemolishBuilding",
-    "Streets/PaintingNormalStreets","Streets/DemolishingStreets","Streets/PaintingPipeStreets"};
+    "Streets/PaintingNormalStreets","Streets/DemolishingStreets","Streets/PaintingPipeStreets",
+    /* PC tables lack UI/ConsoleSpecific/HelperPrompts/ConstructionRotateBuilding. This original
+     * PC caption means Rotate in every shipped language; append to preserve street feedback IDs. */
+    "Messages/Tutorial/TutorialCustom/Movement/03Movement"};
 enum { STREET_MODE_FIRST_LABEL=10 };
 static uint16_t street_mode_feedback[3][128];
 

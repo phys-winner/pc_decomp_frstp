@@ -19,6 +19,7 @@ public final class MainActivity extends NativeActivity {
     private TextView status;
     private TouchControls controls;
     private android.app.AlertDialog gestureHelp;
+    private android.app.AlertDialog tessellationWarning;
     private android.app.AlertDialog startupFailure;
     private String startupError;
     private volatile java.io.File activeProfile;
@@ -90,6 +91,7 @@ public final class MainActivity extends NativeActivity {
         });
     }
     @Override protected void onDestroy() {
+        if(tessellationWarning!=null)tessellationWarning.dismiss();
         if(startupFailure!=null)startupFailure.dismiss();
         if(gestureHelp!=null)gestureHelp.dismiss();
         if(controls!=null)controls.close();
@@ -129,6 +131,21 @@ public final class MainActivity extends NativeActivity {
         if(display==null)display=getWindowManager().getDefaultDisplay();
         return frameRates(display.getMode(),display.getSupportedModes());
     }
+    private static native void nativeTessellationAnswer(boolean confirmed);
+    public void showTessellationWarning(String title,String body,String confirm,String cancel) {
+        runOnUiThread(() -> {
+            if(isFinishing()||isDestroyed()){nativeTessellationAnswer(false);return;}
+            if(tessellationWarning!=null)return;
+            if(controls!=null){controls.cancel();controls.hideKeyboard();}
+            tessellationWarning=new android.app.AlertDialog.Builder(this).setTitle(title).setMessage(body)
+                .setPositiveButton(confirm,(dialog,which) -> nativeTessellationAnswer(true))
+                .setNegativeButton(cancel,(dialog,which) -> nativeTessellationAnswer(false)).create();
+            tessellationWarning.setOnDismissListener(dialog -> {
+                nativeTessellationAnswer(false);tessellationWarning=null;developerClosed();
+            });
+            tessellationWarning.show();
+        });
+    }
     public void showGestureHelp(String title,String body,String close) {
         runOnUiThread(() -> {
             if(controls!=null){controls.cancel();controls.hideKeyboard();controls.setContentDescription(body);}
@@ -139,6 +156,7 @@ public final class MainActivity extends NativeActivity {
     public void localizeTouchControls(String loading,String description){
         runOnUiThread(() -> {if(controls!=null)controls.localize(loading,description);});
     }
+    void developerClosed(){if(!isFinishing()&&!isDestroyed())immersive();}
     public String prepareNativeProfile() throws java.io.IOException {
         String requested=getIntent().getStringExtra("userdata");
         if(requested==null)requested=android.system.Os.getenv("PORT_USERDATA");
@@ -169,7 +187,8 @@ public final class MainActivity extends NativeActivity {
                 }
                 if(controls!=null)controls.failed();
                 if(status!=null){status.setText(message);status.setVisibility(View.VISIBLE);}
-                if(startupFailure!=null)startupFailure.dismiss();
+                if(tessellationWarning!=null)tessellationWarning.dismiss();
+        if(startupFailure!=null)startupFailure.dismiss();
                 boolean russian=java.util.Locale.getDefault().getLanguage().equals("ru");
                 startupFailure=new android.app.AlertDialog.Builder(this)
                     .setTitle(russian?"Не удалось запустить игру":"Game could not start")

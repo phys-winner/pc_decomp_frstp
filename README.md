@@ -1,4 +1,4 @@
-# Frostpunk for Android — 0.4-dev
+# Frostpunk for Android — 0.5-dev
 
 Experimental native ARM64 Android port of Frostpunk using static recompilation,
 with Vulkan rendering, touch controls, and on-device texture conversion.
@@ -19,9 +19,11 @@ DLC, or long-session compatibility, or guarantee a particular frame rate.
 You need:
 
 - Android 11 / API 30 or newer on a 64-bit ARM device.
-- A compatible Vulkan 1.3 GPU and driver. Adreno uses Mesa Turnip, or its system driver
-  where that one reports Vulkan 1.3 with the features the renderer needs; supported Mali
-  and PowerVR devices use system Vulkan. The launcher reports the actual features; attempting launch despite a warning does not guarantee compatibility.
+- A compatible Vulkan GPU and driver. The modern renderer profile uses Vulkan 1.3;
+  supported system drivers can use the experimental Vulkan 1.1 compatibility profile
+  with classic render passes and SPIR-V 1.3 shaders. Required extensions and features
+  still apply. Adreno can use Mesa Turnip; supported Mali and PowerVR devices can use
+  system Vulkan. The launcher reports compatibility for each driver.
 - The launcher checks experimental PanVK on all Mali and Immortalis GPUs.
   The launcher checks the selected driver for DXT1, DXT3 and DXT5 sampling. It can offer
   the shared ASTC texture pack when these formats are unavailable. The bundled driver requires 4 KiB kernel pages.
@@ -48,7 +50,8 @@ The DXVK modes and the FSR 3 module are no longer packaged; a saved DXVK choice 
 A driver without DXT textures needs a one-time conversion to ASTC 6x6 or ETC2, offered before the first start.
 The Qualcomm system driver is judged like any other system driver: a row with Vulkan 1.3 and the native
 requirements (dynamic rendering, synchronization2, Vulkan memory model, shader draw parameters) is offered,
-an older or smaller one is disabled with that reason. Turnip keeps its own row. On Qualcomm proprietary
+a compatible older system driver can use the experimental compatibility profile, while
+an unsupported one is disabled with its reason. Turnip keeps its own row. On Qualcomm proprietary
 driver build `0x802fa029` (Vulkan 1.3.128 on the realme RMX3851), the renderer matches vector widths between
 shader stages to prevent GPU hangs in tone mapping and city rendering. **Qualcomm shader interface fix**
 is enabled by default in the driver workarounds block for that driver build. Drivers that expose
@@ -58,8 +61,8 @@ Sections below that mention DXVK describe the published 0.3.x releases.
 
 ## Install and play
 
-1. Install `Frostpunk-0.4-dev-<commit>.apk` (eight commit hash characters). The package is
-   `com.frostpunk.staticrecomp`, with version name `0.4-dev` and version code `10`.
+1. Install `Frostpunk-0.5-dev-<commit>.apk` (eight commit hash characters). The package is
+   `com.frostpunk.staticrecomp`, with version name `0.5-dev` and version code `11`.
 2. Open the launcher and grant storage access as needed. The Play card shows
    unsupported GPU features and insufficient Vulkan versions. The launcher stays
    usable when the device cannot run the game.
@@ -125,7 +128,7 @@ With the Switch interface, holding the build button in the bottom-left corner op
 part of the radial menu; slide to an item and release to choose it. The labels come
 from the game's own localization.
 
-Placement offset, UI scale, render scale, frame limit, and other port options
+UI scale, render scale, frame limit, and other port options
 are available in the game settings with the matching port UI data. The frame
 limit offers the supported refresh rates and half of each rate in whole FPS.
 On the first start the port claims the free Monument to the Builders, as the original's "Follow
@@ -164,9 +167,11 @@ are bundled in the APK, verified by SHA-256, and installed ahead of older
 interface patches in the game ZIP. The built-in driver is purple-turnip T30
 (Mesa); its license text and origin are under assets/licenses in the APK.
 
-Turnip disables hardware tessellation to avoid GPU hangs observed in development.
+Turnip and PanVK disable hardware tessellation by default to avoid GPU hangs and
+large memory spikes observed in development. Enabling it in the game settings
+requires accepting a stability warning and restarting the game.
 Upscaling, frame generation, and reduced graphics are experimental and depend on
-the GPU and driver. `0.4-dev` remains an early development build.
+the GPU and driver. `0.5-dev` remains an early development build.
 
 ## Sources and building
 
@@ -188,7 +193,7 @@ and release binaries stay outside Git. Historical tools can refer to local
 artifacts that are not part of this snapshot.
 
 The current environment is Windows with PowerShell, Python 3.10+, a JDK, Android
-SDK platform 37, CMake 3.22.1, NDK 27.2.12479018, and XZ Utils 5.4+.
+SDK platform 37, CMake 4.1.2, NDK 30.0.16248370, and XZ Utils 5.4+.
 See [DEPENDENCIES.md](DEPENDENCIES.md) for upstream pins. Set your own paths in the
 ignored `port.json`; Python analysis dependencies are in `requirements.txt`.
 Optional asset tools also use NumPy, Pillow, and texture2ddecoder.
@@ -230,9 +235,9 @@ APK tooling and the existing signing key are read from the local
 `~/.agents/skills/adapt-arm32-game/machine_config.json` used by `tools/fastbuild.py`.
 Provide your own private machine configuration and signer; no key or keystore is
 distributed here. The recipe checks the base pin, source stability, APK signature,
-and 16 KB ZIP alignment. The output is `pub/Frostpunk-0.4-dev-<commit>.apk`, where
+and 16 KB ZIP alignment. The output is `pub/Frostpunk-0.5-dev-<commit>.apk`, where
 `<commit>` matches the eight-character commit embedded in the APK, with a SHA-256
-sidecar. Local aliases `pub/Frostpunk-0.4-dev.apk` and `pub/Frostpunk.apk` are also
+sidecar. Local aliases `pub/Frostpunk-0.5-dev.apk` and `pub/Frostpunk.apk` are also
 updated. The whole `pub/` directory is Git-ignored.
 
 A portable localization check needs no device or game files:

@@ -31,8 +31,16 @@ struct GraphicsKey {
     VkFormat depth = VK_FORMAT_UNDEFINED;
     uint32_t color_count = 0, samples = 1, topology_class = 0, patch_points = 0, sample_mask = ~0u;
     uint32_t depth_clamp = 0, depth_clip = 1, stencil = 0;
-    bool operator==(const GraphicsKey& o) const { return !memcmp(this, &o, sizeof(*this)); }
+    uint32_t modern_padding = 0;   /* preserve the original 128-byte modern key */
+    uint32_t compat_profile = 0, compat_topology = 0, compat_cull = 0, compat_front = 0, compat_bias = 0;
+    uint32_t compat_depth_test = 0, compat_depth_write = 0, compat_depth_op = 0, compat_stencil = 0;
+    uint32_t compat_stencil_ops[8] = {}, compat_stride[8] = {};
+    uint32_t compat_padding = 0;
+    size_t bytes() const { return compat_profile ? sizeof(*this) : offsetof(GraphicsKey, compat_profile); }
+    bool operator==(const GraphicsKey& o) const { return compat_profile == o.compat_profile && !memcmp(this, &o, bytes()); }
 };
+
+static_assert(offsetof(GraphicsKey, compat_profile) == 128, "modern pipeline key layout");
 
 const PipelineLayout* pipeline_layout(const Shader* const* shaders, uint32_t count, bool compute);
 VkPipeline graphics_pipeline(const GraphicsKey& key, const PipelineLayout* layout, const InputLayout* input, const BlendState* blend);

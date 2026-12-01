@@ -4,7 +4,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 cfg = json.loads((ROOT / 'port.json').read_text())
 sdk = Path(cfg['android_sdk'])
-ninja = sdk / 'cmake/3.22.1/bin/ninja.exe'
+ninja = sdk / 'cmake/4.1.2/bin/ninja.exe'
 env = os.environ.copy()
 env['PYTHONPATH'] = str(ROOT / 'build/dxvk-tools/python')
 env['PATH'] = os.pathsep.join([str(ROOT / 'build/dxvk-tools/glslang/bin'), str(ninja.parent), 'C:/Program Files/Git/usr/bin', env['PATH']])

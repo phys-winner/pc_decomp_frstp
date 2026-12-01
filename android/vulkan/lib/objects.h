@@ -14,6 +14,7 @@
 #include "device.h"
 #include "shader_interface.h"
 #include "formats.h"
+#include "font_page_store.h"
 
 namespace rdvk {
 
@@ -38,6 +39,7 @@ static_assert(offsetof(Object, vtable) == 0, "guest vtable first");
 
 void add_ref(Object* o);
 void release(Object* o);   /* destroys at zero */
+void log_image_memory();
 /* Guest pointer -> object (stops on anything that is not one of ours). */
 [[noreturn]] void bad_object(uint64_t guest);
 inline Object* object_of(uint64_t guest) {
@@ -83,6 +85,13 @@ struct ReadbackRing { Texture* ring[READBACK_RING] = {}; uint32_t next = 0, issu
 
 struct Texture : Resource {
     explicit Texture(Kind k) : Resource(k) {}
+    bool initial_data = false; /* telemetry only; never controls atlas resizing */
+    uint64_t font_owner = 0;            /* semantic font.cpp creation scope, never a size-only guess */
+    uint32_t font_page = 0;
+    std::mutex font_mutex;
+    std::unique_ptr<FontPageStore> font_store;
+    std::atomic<bool> font_pending{false};
+    bool font_bound = false, font_drawn = false;
     uint32_t dimension = 2, width = 1, height = 1, depth = 1, mips = 1, layers = 1, samples = 1;
     uint32_t dxgi = 0, usage = 0, bind = 0, cpu = 0, misc = 0;
     bool cube = false;
@@ -99,6 +108,8 @@ struct Texture : Resource {
     uint32_t mapped_count = 0;
     ReadbackRing* readback = nullptr;   /* tiny staging readback target: its private copies */
     bool readback_slot = false;         /* one of those copies */
+    bool runtime_atlas = false;
+    uint32_t source_width = 0, source_height = 0; /* exact pre-shrink dimensions, including odd edges */
     uint8_t shrink = 0;                 /* halvings of interface art at creation (ui_texture_shrink.h) */
     VkImageLayout layout(uint32_t mip, uint32_t layer) const { return layouts[layer * mips + mip]; }
     uint32_t sub_width(uint32_t mip) const { return std::max(1u, width >> mip); }
@@ -129,6 +140,14 @@ struct View : Object {
  * a view of the declared type over the same subresources is made once per view; an incompatible
  * type (a 3D view in a 2D slot) returns VK_NULL_HANDLE, so the slot reads zeros everywhere. */
 VkImageView view_of_type(View* v, VkImageViewType type);
+/* Scope is installed around the original font.cpp realization body, on its calling thread. */
+extern thread_local uint64_t font_creation_owner;
+extern thread_local uint32_t font_creation_page;
+extern std::atomic<uint64_t> font_log_frame;
+void realize_font(Texture* t, const char* reason);
+void bind_font(Texture* t);
+void ensure_font_view(View* v);
+bool store_font_upload(Texture* t, uint32_t sub, const d3d::BOX* box, const void* data, uint32_t pitch);
 
 /* ------------------------------------------------------------------ states and shaders */
 struct BlendState : Object {

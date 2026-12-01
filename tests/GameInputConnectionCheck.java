@@ -31,14 +31,23 @@ public final class GameInputConnectionCheck {
         void showSoftInput(View view,int flags){assert view.focus;view.visible=true;}
         void hideSoftInputFromWindow(Object token,int flags){((View)token).visible=false;}
     }
-    static final class Context{
+    static class Context{
         static final String INPUT_METHOD_SERVICE="input";
         Object getSystemService(String name){return new InputManager();}
     }
+    static final class Activity extends Context{}
+    static final class TextInputDialog{
+        static boolean nativeEnabled(){return false;}
+        static TextInputDialog create(Activity activity,Runnable closed,java.util.function.Consumer<Float> viewport){return null;}
+        void show(){}
+        void cancel(){}
+    }
     static final class KeyboardBackCheck{
         boolean keyboardVisible;
+        boolean editorFocused;
+        TextInputDialog textDialog;
         View keyboard=new View();
-        Context getContext(){return new Context();}
+        Context getContext(){return new Activity();}
         void nativeImeViewport(float fraction){assert fraction==1;}
         /* PRODUCTION_SHOW_KEYBOARD */
         /* PRODUCTION_HIDE_KEYBOARD */

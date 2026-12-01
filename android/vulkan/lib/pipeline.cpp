@@ -11,6 +11,7 @@
 #include <unordered_map>
 #include "context.h"
 #include "rdvk.h"
+#include "compat_render.h"
 #include "stability.h"
 
 namespace rdvk {
@@ -19,7 +20,7 @@ struct KeyHash {
     size_t operator()(const GraphicsKey& k) const {
         const uint8_t* p = reinterpret_cast<const uint8_t*>(&k);
         uint64_t h = 1469598103934665603ull;
-        for (size_t i = 0; i < sizeof(k); ++i) { h ^= p[i]; h *= 1099511628211ull; }
+        for (size_t i = 0; i < k.bytes(); ++i) { h ^= p[i]; h *= 1099511628211ull; }
         return size_t(h);
     }
 };
@@ -42,6 +43,7 @@ Stage engine_stage(VkShaderStageFlagBits s) {
     }
 }
 std::string cache_path() {
+    if (gpu.caps.compat) return std::string(host->files_dir) + "/rdvk-compat-pipeline-cache.bin";
     return std::string(host->files_dir) +
         (gpu.caps.driver_id == VK_DRIVER_ID_MESA_PANVK ? "/rdvk-panvk-pipeline-cache.bin" : "/rdvk-pipeline-cache.bin");
 }
@@ -244,7 +246,8 @@ VkPipeline graphics_pipeline(const GraphicsKey& key, const PipelineLayout* layou
     if (input) {
         for (const auto& b : input->bindings) {
             if (vb_count >= 16) break;
-            vb[vb_count++] = VkVertexInputBindingDescription{b.binding, 0, b.instanced ? VK_VERTEX_INPUT_RATE_INSTANCE : VK_VERTEX_INPUT_RATE_VERTEX};
+            vb[vb_count++] = VkVertexInputBindingDescription{b.binding, gpu.caps.compat && b.binding < 8 ? key.compat_stride[b.binding] : 0,
+                                                            b.instanced ? VK_VERTEX_INPUT_RATE_INSTANCE : VK_VERTEX_INPUT_RATE_VERTEX};
         }
         for (const auto& a : input->attributes) {
             if (va_count >= 32) break;
@@ -312,6 +315,27 @@ VkPipeline graphics_pipeline(const GraphicsKey& key, const PipelineLayout* layou
     rendering.depthAttachmentFormat = key.depth;
     rendering.stencilAttachmentFormat = key.stencil ? key.depth : VK_FORMAT_UNDEFINED;
     VkGraphicsPipelineCreateInfo info{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, &rendering};
+    if (gpu.caps.compat) {
+        info.pNext = nullptr;
+        info.renderPass = compat_render_pass(key);
+        assembly.topology = VkPrimitiveTopology(key.compat_topology);
+        viewport.viewportCount = viewport.scissorCount = 1;
+        raster.cullMode = key.compat_cull; raster.frontFace = VkFrontFace(key.compat_front);
+        raster.depthBiasEnable = key.compat_bias;
+        ds.depthTestEnable = key.compat_depth_test; ds.depthWriteEnable = key.compat_depth_write;
+        ds.depthCompareOp = VkCompareOp(key.compat_depth_op); ds.stencilTestEnable = key.compat_stencil;
+        auto state = [&](unsigned i) {
+            VkStencilOpState s{};
+            s.failOp = VkStencilOp(key.compat_stencil_ops[i]); s.passOp = VkStencilOp(key.compat_stencil_ops[i + 1]);
+            s.depthFailOp = VkStencilOp(key.compat_stencil_ops[i + 2]); s.compareOp = VkCompareOp(key.compat_stencil_ops[i + 3]);
+            return s;
+        };
+        ds.front = state(0); ds.back = state(4);
+        dynamic = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_DEPTH_BIAS,
+            VK_DYNAMIC_STATE_BLEND_CONSTANTS, VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK,
+            VK_DYNAMIC_STATE_STENCIL_WRITE_MASK, VK_DYNAMIC_STATE_STENCIL_REFERENCE};
+        dyn.dynamicStateCount = uint32_t(dynamic.size()); dyn.pDynamicStates = dynamic.data();
+    }
     info.stageCount = stage_count; info.pStages = stages;
     info.pVertexInputState = &vertex; info.pInputAssemblyState = &assembly;
     info.pTessellationState = key.topology_class == 3 ? &tess : nullptr;

@@ -24,7 +24,7 @@ OUT = ROOT / 'build/release-runtime'
 CANONICAL = ROOT / 'build/fast/runtime-inputs.json'
 BASE_APK = ROOT / 'build/fast/Frostpunk.apk'
 FL18_APK = ROOT / 'build/fastlift/fl18/Frostpunk-fl18.apk'
-EXTRA_HOST = ['android/host/mobile_lod.c', 'android/host/thread_placement.c']
+EXTRA_HOST = ['android/host/mobile_lod.c', 'android/host/thread_placement.c', 'android/host/debug_commands.c']
 ARCHIVES = {'build/dxvk-bridge/libwin64_d3d11.a': 'build/ui-20261114/fl/host/libwin64_d3d11-fastlift.a',
             'build/openal-bridge/libwin64_openal.a': 'build/fastlift/host/win64_openal.o'}
 # Source overrides of this task (canonical generated wrappers are copied before being edited).
@@ -43,7 +43,7 @@ def compile_sources(sources):
     def one(source):
         actual = SOURCE_OVERRIDE.get(source, source)
         src = ROOT / actual
-        key = hashlib.sha256((sha(src) + json.dumps(flags) + headers).encode()).hexdigest()[:20]
+        key = hashlib.sha256((fb.COMPILER_ID + sha(src) + json.dumps(flags) + headers).encode()).hexdigest()[:20]
         obj = OUT / 'obj' / (Path(source).stem + '-' + key + '.o')
         if obj.exists():
             return obj, False
@@ -56,7 +56,7 @@ def compile_sources(sources):
         tmp.replace(obj)
         return obj, True
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count()) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=int(os.environ.get('FROSTPUNK_JOBS', min(3, os.cpu_count() or 1)))) as pool:
         results = list(pool.map(one, sources))
     print('host objects: %d, recompiled %s' % (len(results), [o.name for o, fresh in results if fresh]), flush=True)
     return [o for o, _ in results]
@@ -88,7 +88,7 @@ def link(name):
 def build_dex():
     """fastbuild.build_dex with private output folders (build/fast is left alone)."""
     package = 'com.frostpunk.staticrecomp'
-    platform = fb.SDK / 'platforms/android-37.0/android.jar'
+    platform = fb.SDK / 'platforms/android-37.2/android.jar'
     work = OUT / 'java'
     shutil.rmtree(work, ignore_errors=True)
     (work / 'src').mkdir(parents=True)
@@ -115,7 +115,7 @@ def build_dex():
                     '-R', str(compiled), '-A', str(assets), '-o', str(OUT / 'launcher/resources.apk')], check=True)
     sources = [work / 'src/MainActivity.java']
     sources[0].write_text(main, encoding='utf-8')
-    for name in ('TouchControls', 'NativeLibrary', 'PortSupport', 'PortProfile', 'GameWatchActivity', 'CrashReport'):
+    for name in ('TouchControls', 'NativeLibrary', 'PortSupport', 'PortProfile', 'GameWatchActivity', 'CrashReport', 'TextInputDialog', 'DebugCommands'):
         target = work / ('src/%s.java' % name)
         target.write_text((ROOT / ('android/app/%s.java' % name)).read_text(encoding='utf-8')
                           .replace('com.frostpunk.staticrecomp.probe', package), encoding='utf-8')
@@ -133,9 +133,9 @@ def build_dex():
 
 
 def build_app():
-    cmake = fb.SDK / 'cmake/3.22.1/bin/cmake.exe'
+    cmake = fb.SDK / 'cmake/4.1.2/bin/cmake.exe'
     native = ROOT / 'build/app-game/native'  # the canonical folder: the path is in the DWARF comp_dir
-    subprocess.run([str(cmake), '-S', str(ROOT / 'android/app'), '-B', str(native), '-G', 'Ninja',
+    subprocess.run([str(cmake), '--fresh', '-S', str(ROOT / 'android/app'), '-B', str(native), '-G', 'Ninja',
                     '-DCMAKE_MAKE_PROGRAM=' + str(cmake.parent / 'ninja.exe'),
                     '-DCMAKE_TOOLCHAIN_FILE=' + str(fb.NDK / 'build/cmake/android.toolchain.cmake'),
                     '-DANDROID_ABI=arm64-v8a', '-DANDROID_PLATFORM=android-30', '-DANDROID_STL=c++_static',
@@ -176,6 +176,24 @@ def panvk_payload():
             'assets/licenses/PanVK-JimVulkan-NOTICE.txt': (notice, zipfile.ZIP_DEFLATED)}
 
 
+def check_cxx_imports(work, libraries):
+    """Every std::__ndk1 symbol a packaged library imports must be exported by the packaged libc++_shared.so."""
+    def symbols(path, kind):
+        text = subprocess.check_output([str(fb.BIN / 'llvm-nm.exe'), '-D', kind, str(path)], text=True)
+        return {line.split()[-1] for line in text.splitlines() if line.strip()}
+    exported = symbols(Path(work) / 'libc++_shared.so', '--defined-only')
+    missing = {}
+    for lib in sorted(libraries):
+        if lib == 'libc++_shared.so':
+            continue
+        lost = sorted(s for s in symbols(Path(work) / lib, '--undefined-only')
+                      if '__ndk1' in s and s not in exported)
+        if lost:
+            missing[lib] = lost[:5]
+    if missing:
+        raise RuntimeError('Packaged libc++_shared.so lacks symbols the libraries import: ' + json.dumps(missing))
+
+
 def package(runtime, name, dxvk=None, native_libraries=()):
     folder = OUT / name
     libraries = {p.name: p for p in (runtime, *native_libraries)}
@@ -188,7 +206,19 @@ def package(runtime, name, dxvk=None, native_libraries=()):
     services = ROOT / 'build/offline-services/runtime/libfrostpunk_offline_services.so'
     if services.exists():
         libraries[services.name] = services
+    # The base APK still carries the C++ runtime and OpenAL of an older NDK.  The runtime is linked against
+    # the current NDK, so ship the C++ runtime of that NDK (and the OpenAL built with it), as fastbuild does.
+    cxx = fb.NDK / 'toolchains/llvm/prebuilt/windows-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so'
+    for lib in ('libc++_shared.so', 'libopenal.so'):
+        path = ROOT / 'build/native-audio/runtime' / lib
+        if not path.is_file():
+            raise RuntimeError('Native audio runtime missing: ' + str(path))
+        libraries[lib] = path
+    if sha(libraries['libc++_shared.so']) != sha(cxx):
+        raise RuntimeError('build/native-audio/runtime/libc++_shared.so is not the C++ runtime of NDK '
+                           + fb.CONFIG['android_ndk_version'] + '; rebuild tools/build_native_audio.py')
     entries, packaging = payload.prepare(libraries, fb.BIN, folder / 'payload')
+    check_cxx_imports(folder / 'payload', libraries)
     replace = dict(entries)
     replace.update(panvk_payload())
     if fb.sha(fb.GPU_RUNTIME / 'vulkan.ad07xx.so') != fb.TURNIP_SHA256:

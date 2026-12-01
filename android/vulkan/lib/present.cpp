@@ -31,6 +31,11 @@ bool quarter_turn(VkSurfaceTransformFlagBitsKHR transform) {
 int upscaler_mode() {
     static int (*const get)() = reinterpret_cast<int (*)()>(dlsym(RTLD_DEFAULT, "frostpunk_dxvk_upscaler"));
     int mode = get ? get() : 0;
+    if ((mode == 1 || mode == 2) && gpu.caps.compat) {
+        if (first_time("compat_fsr_fallback"))
+            log("RDVK_UPSCALER FSR unavailable in Vulkan 1.1 compat; using copy/blit scaling");
+        return 1;   /* retain existing swapchain/scaling choices; fsr_ready rejects compat */
+    }
     if (mode == 2) {
         static bool logged = false;
         if (!logged) { logged = true; log("RDVK_UPSCALER FSR 3 is not available on the native renderer; using FSR 1"); }
@@ -304,6 +309,8 @@ void swapchain_destroy(Object* o) {
 }
 
 void Context::present(SwapChainObject* s, uint32_t interval) {
+    burst_trace_poll();
+    if(burst_trace_requested){burst_trace_stages(nullptr,nullptr,nullptr,nullptr,nullptr);burst_trace_compute(nullptr);}
     (void)interval;
     static uint64_t next_pipeline_cache_frame = 600;
     static uint64_t saved_pipeline_count = 0;
@@ -314,7 +321,9 @@ void Context::present(SwapChainObject* s, uint32_t interval) {
     VkCommandBuffer cmd = gpu.cmd();
     cmd_ = cmd;
     sweep_attachments();
-    if (s && gpu.caps.driver_id == VK_DRIVER_ID_MESA_PANVK && frostpunk_android_foreground &&
+    /* Every driver must sleep while backgrounded: without a surface, Present can otherwise
+     * keep submitting offscreen frames until Android kills the process for excessive CPU. */
+    if (s && frostpunk_android_foreground &&
         frostpunk_android_wait_foreground && !frostpunk_android_foreground()) {
         flush_barriers();
         gpu.submit();
@@ -471,6 +480,7 @@ void Context::present(SwapChainObject* s, uint32_t interval) {
         gpu.submit();
     }
     ++frames;
+    font_log_frame.store(frames, std::memory_order_relaxed);
     if (frames >= next_pipeline_cache_frame) {
         next_pipeline_cache_frame += 900;
         if (g_ctx.pipelines_created != saved_pipeline_count && pipeline_cache_save_async("frame"))
@@ -514,6 +524,7 @@ void Context::present(SwapChainObject* s, uint32_t interval) {
         gpu.stream.log_chunks();
         gpu.staging.log_chunks();
     }
+    if (frames % 60 == 0) { gpu.memory.log_usage("present");log_image_memory(); }
     if (frames % 600 == 0) {
         /* Render-thread synchronisation per presented frame (the 600 frames since the last line). */
         Gpu::SyncStats& y = gpu.sync;

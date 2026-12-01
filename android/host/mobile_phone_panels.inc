@@ -47,6 +47,7 @@ static void phone_table_rows(CPU *cpu,uint64_t table){
     for(;i<phone_table_count;++i)if(phone_tables[i].node==table&&phone_tables[i].id==id)break;
     if(i==phone_table_count){if(i==128)return;phone_tables[phone_table_count++]=(phone_table_saved){table,id,rdss(table+0x460)};}
     float minimum=applied_scale>100?fmaxf(26,phone_tables[i].minimum):phone_tables[i].minimum;
+    minimum=phone_b_table_source(cpu,table,minimum);
     unsigned changed=fabsf(rdss(table+0x460)-minimum)>.01f;wrss(table+0x460,minimum);
     uint64_t rows=rd64(table+0x2f0);unsigned count=rd32(table+0x2f8);
     if(!rows||count>4096)return;

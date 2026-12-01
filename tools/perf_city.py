@@ -153,7 +153,7 @@ def seed(dev, base, scale, limit, highlight, game_settings='keep'):
     dev.run(['push', SEED / 'autosave.save', saves + '/autosave.save'], timeout=600)
     dev.run(['push', SEED / 'ProfileData.bin', base + '/data/323190/remote/ProfileData.bin'])
     assert dev.sh('sha256sum %s/autosave.save' % saves).split()[0] == SAVE_SHA
-    text = ('output_scale=%d\nmobile_effects=1\nobject_highlight=%d\nui_scale=100\ndebug_menu=0\ntouch_offset=64\n'
+    text = ('output_scale=%d\nmobile_effects=1\nobject_highlight=%d\nui_scale=100\ndebug_menu=0\n'
             'upscaler=0\nframe_limit=%d\n' % (scale, highlight, limit))
     local = OUT / ('port-settings-%s.txt' % dev.serial.replace(':', '_'))
     local.write_text(text, newline='\n')

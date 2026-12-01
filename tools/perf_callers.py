@@ -15,7 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'build/perf/fastlift'
-NDK = Path(r'C:\Users') / Path.home().name / r'AppData\Local\Android\Sdk\ndk\27.2.12479018'
+NDK = Path(r'C:\Users') / Path.home().name / r'AppData\Local\Android\Sdk\ndk\30.0.16248370'
 sys.path.insert(0, str(NDK / 'simpleperf'))
 sys.path.insert(0, str(ROOT / 'tools'))
 from simpleperf_report_lib import ReportLib  # noqa: E402

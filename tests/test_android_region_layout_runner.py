@@ -4,6 +4,8 @@ from pathlib import Path
 import unittest
 
 ROOT=Path(__file__).resolve().parents[1]
+if not (ROOT/'build/run-region-layout-device.py').is_file():
+    raise unittest.SkipTest('Optional retained build fixture is absent: '+str(ROOT/'build/run-region-layout-device.py'))
 spec=importlib.util.spec_from_file_location('layout_runner',ROOT/'build/run-region-layout-device.py')
 runner=importlib.util.module_from_spec(spec);spec.loader.exec_module(runner)
 

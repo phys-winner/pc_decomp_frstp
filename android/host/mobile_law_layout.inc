@@ -30,14 +30,64 @@ static unsigned law_photo_full_canvas(unsigned family,const char *name,const cha
 }
 
 #ifndef FP_LAW_LAYOUT_GEOMETRY_ONLY
+/* Set bits disable individual relay-1128 fixes. Unset/zero enables all of them. */
+enum { PHONE_FIX_PHOTO=0x100, PHONE_FIX_LAW=0x4000, PHONE_FIX_SIGNING=0x200000, PHONE_FIX_TECH=0x1000000 };
+static law_photo_geometry law_phone_measure(float width,float height) {
+    law_photo_geometry g=law_photo_measure(width,height);
+    if(phone_ui_fix(PHONE_FIX_LAW)&&g.tree_height){
+        g.table_left=width*.22f+12;g.table_scale=.85f;g.table_top=140;
+        g.art_size=fminf(width*.35f-16,height-112);g.law_selected_y=g.tree_top+g.tree_height*.5f;
+    }
+    return g;
+}
+static void phone_law_recipe(CPU *cpu,uint64_t node,float width,float height);
+static void phone_fix_restore(CPU *cpu,uint64_t node);
+static void phone_photo_order(CPU *cpu,uint64_t node);
 typedef struct {
     uint64_t node;uint32_t id,dock,anchors,active;float viewport_width,viewport_height;
     mobile_layout base;
     float text_wrap[2];unsigned text_limit,text_saved;
 } law_photo_saved;
-static law_photo_saved law_photo_saved_nodes[2048];
-static ui_index_slot law_photo_saved_index[4096];
-static unsigned law_photo_saved_count,law_photo_placing;
+/* Stable pages keep returned baselines valid across nested native callbacks.
+ * Hash tables grow at half load; revisiting recreated screens cannot exhaust a
+ * fixed 2048-entry cache or consume the separate shared mobile_layout registry. */
+typedef struct {
+    ui_index_slot *index,*identities;void **pages;
+    unsigned capacity,count,page_capacity,slots,next_free,added;
+} phone_layout_registry;
+static void *phone_layout_find(phone_layout_registry *r,uint64_t node,uint32_t id,size_t bytes){
+    int i=r->capacity?ui_index_find(r->index,r->capacity-1,node,id):-1;
+    return i<0?NULL:(char*)r->pages[(unsigned)i/128]+((unsigned)i%128)*bytes;
+}
+static void *phone_layout_add(phone_layout_registry *r,uint64_t node,uint32_t id,size_t bytes){
+    if(!r->capacity||r->count>=r->capacity/2){
+        if(r->capacity>UINT32_MAX/2)return NULL;
+        unsigned capacity=r->capacity?r->capacity*2:512;
+        ui_index_slot *index=calloc(capacity,sizeof(*index));if(!index)return NULL;
+        ui_index_slot *identities=realloc(r->identities,capacity/2*sizeof(*identities));
+        if(!identities){free(index);return NULL;}
+        memset(identities+r->capacity/2,0,(capacity-r->capacity)/2*sizeof(*identities));r->identities=identities;
+        for(unsigned i=0;i<r->capacity;++i)if(r->index[i].node)
+            ui_index_add(index,capacity-1,r->index[i].node,r->index[i].id,r->index[i].index);
+        free(r->index);r->index=index;r->capacity=capacity;
+    }
+    unsigned slot=r->next_free;
+    while(slot<r->slots&&r->identities[slot].node)++slot;
+    unsigned page=slot/128;
+    if(page>=r->page_capacity){
+        unsigned capacity=r->page_capacity?r->page_capacity*2:4;
+        void **pages=realloc(r->pages,capacity*sizeof(*pages));if(!pages)return NULL;
+        memset(pages+r->page_capacity,0,(capacity-r->page_capacity)*sizeof(*pages));r->pages=pages;r->page_capacity=capacity;
+    }
+    if(!r->pages[page]){r->pages[page]=calloc(128,bytes);if(!r->pages[page])return NULL;}
+    void *result=(char*)r->pages[page]+(slot%128)*bytes;memset(result,0,bytes);
+    r->identities[slot]=(ui_index_slot){node,id,0};r->next_free=slot+1;
+    if(slot==r->slots)++r->slots;
+    ui_index_add(r->index,r->capacity-1,node,id,(int)slot);++r->count;++r->added;return result;
+}
+static phone_layout_registry law_photo_registry;
+static unsigned law_photo_placing;
+static mobile_layout law_photo_original(uint64_t node);
 typedef struct {uint64_t object,view;uint32_t id,active,has_last;float initial[4],selected[4],viewport[4],last_law[4];} law_photo_camera_saved;
 static law_photo_camera_saved law_photo_cameras[16];
 static unsigned law_photo_camera_count;
@@ -103,14 +153,14 @@ static void law_photo_camera_cache(uint64_t object) {
         return;
     }
     float width=rdss(GVA(0x142980E60)),height=rdss(GVA(0x142980E64));
-    law_photo_geometry g=law_photo_measure(width,height);if(!g.tree_height)return;
+    law_photo_geometry g=law_phone_measure(width,height);if(!g.tree_height)return;
     float view_width=fminf(width-4,rdss(view+0x100)),view_height=fminf(g.tree_height,rdss(view+0x104));
     if(view_width<=0||view_height<=0)return;
     // The controller copies these properties once; resizing the widgets does not update its camera targets.
     wrss(object+0x260,view_width*.5f);wrss(object+0x264,view_height*.5f);
     // Details use the right column and the upper-left illustration. Keep the chosen
     // node in the remaining lower-left tree area; initial/root focus stays centred.
-    wrss(object+0x270,(g.table_left-4)*.5f);wrss(object+0x274,fminf(view_height-58,g.law_selected_y-g.tree_top));
+    wrss(object+0x270,(phone_ui_fix(PHONE_FIX_LAW)?width*.22f-4:g.table_left-4)*.5f);wrss(object+0x274,fminf(view_height-58,g.law_selected_y-g.tree_top));
     wrss(object+0x280,view_width);wrss(object+0x284,view_height);saved->active=1;
     float centre[4]={view_width*.5f,view_height*.5f,0,0};
     law_photo_camera_return(object,saved,centre);
@@ -144,18 +194,19 @@ void fp_mobile_law_camera_init(CPU *cpu,void (*original)(CPU*)) {
 
 static law_photo_saved *law_photo_remember(uint64_t node) {
     uint32_t id=rd32(node+0x1e4);
-    int index=ui_index_find(law_photo_saved_index,4095u,node,id);
-    if(index>=0){law_photo_saved_nodes[index].active=1;return &law_photo_saved_nodes[index];}
-    if(law_photo_saved_count==2048){static unsigned once;if(!once++)fprintf(stderr,"FP_UI_REGISTRY_FULL layout_nodes=2048\n");return NULL;}
-    mobile_layout *base=remember_layout(node);if(!base)return NULL;
-    index=(int)law_photo_saved_count++;
-    law_photo_saved *saved=&law_photo_saved_nodes[index];
-    *saved=(law_photo_saved){node,id,rd32(node+0x138),rd32(node+0x13c),1,0,0,*base};
+    law_photo_saved *saved=phone_layout_find(&law_photo_registry,node,id,sizeof(*saved));
+    if(saved){saved->active=1;return saved;}
+    mobile_layout base=law_photo_original(node);
+    unsigned owned=law_photo_family(node)||law_photo_ancestor(node,"EXT_TECHNOLOGY_PANEL")
+        ||law_photo_ancestor(node,"EXT_SOCIAL_COMMENTS_PANEL")||law_photo_ancestor(node,"EXT_SEQUENCE_SOCIAL_COMMENTS_PANEL")
+        ||law_photo_ancestor(node,"EXT_NEWSFLASH_NOTIFICATION_PANEL")||law_photo_ancestor(node,"EXT_NEWSFLASH_MILESTONE_NOTIFICATION_PANEL");
+    if(!owned){mobile_layout *shared=remember_layout(node);if(shared)base=*shared;}
+    saved=phone_layout_add(&law_photo_registry,node,id,sizeof(*saved));if(!saved)return NULL;
+    *saved=(law_photo_saved){.node=node,.id=id,.dock=rd32(node+0x138),.anchors=rd32(node+0x13c),.active=1,.base=base};
     if(rd64(node)==GVA(0x141DED7D8)){
         saved->text_wrap[0]=rdss(node+0x37c);saved->text_wrap[1]=rdss(node+0x380);
         saved->text_limit=rd8(node+0x384);saved->text_saved=1;
     }
-    ui_index_add(law_photo_saved_index,4095u,node,id,index);
     return saved;
 }
 
@@ -237,7 +288,7 @@ static void law_photo_touch_control(uint64_t node) {
 static void law_photo_touch_finish(void) {
     if(!law_photo_touch_controller)return;
     float width=rdss(GVA(0x142980E60)),height=rdss(GVA(0x142980E64));
-    law_photo_geometry g=law_photo_measure(width,height);
+    law_photo_geometry g=law_phone_measure(width,height);
     if(g.table_scale>0)law_photo_empty_left=(g.table_left+412*g.table_scale+8)/width;
 }
 
@@ -264,6 +315,8 @@ static void law_photo_actions(CPU *cpu) {
 static mobile_layout law_photo_original(uint64_t node) {
     int index=ui_index_find(mobile_layout_index,8191u,node,rd32(node+0x1e4));
     if(index>=0)return mobile_layouts[index];
+    law_photo_saved *saved=phone_layout_find(&law_photo_registry,node,rd32(node+0x1e4),sizeof(*saved));
+    if(saved)return saved->base;
     return (mobile_layout){node,rd32(node+0x1e4),rdss(node+0xc0),rdss(node+0xc4),rdss(node+0xf0),rdss(node+0xf4),rdss(node+0x210),rdss(node+0x214),rd32(node+0x138),rdss(node+0xd0),rdss(node+0xd4),rd32(node+0x1e0)&0x10};
 }
 
@@ -311,7 +364,7 @@ static int law_photo_position(CPU *cpu,void (*original)(CPU*)) {
     float position[4];memcpy(position,(void*)(uintptr_t)cpu->rdx,16);
     if(fabsf(position[0]+rdss(root+0xc0)-633.5f)>=2||fabsf(position[1]+rdss(root+0xc4)-303.5f)>=2)return 0;
     float width=rdss(GVA(0x142980E60)),height=rdss(GVA(0x142980E64));
-    law_photo_geometry g=law_photo_measure(width,height);if(!g.tree_height)return 0;
+    law_photo_geometry g=law_phone_measure(width,height);if(!g.tree_height)return 0;
     position[0]=width*.5f-rdss(root+0xc0);position[1]=g.tree_height*.5f-rdss(root+0xc4);
     uint64_t input=cpu->rdx;cpu->rdx=(uintptr_t)position;
     law_photo_placing=1;original(cpu);law_photo_placing=0;
@@ -321,15 +374,18 @@ static int law_photo_position(CPU *cpu,void (*original)(CPU*)) {
 
 static void law_photo_restore(CPU *cpu,uint64_t node) {
     uint32_t id=rd32(node+0x1e4);
-    int index=ui_index_find(law_photo_saved_index,4095u,node,id);
-    if(index>=0){
-        law_photo_saved *saved=&law_photo_saved_nodes[index];
+    law_photo_saved *saved=phone_layout_find(&law_photo_registry,node,id,sizeof(*saved));
+    if(saved){
         if(!saved->active)return;
         mobile_layout *base=&saved->base;
         law_photo_placing=1;law_photo_unanchor(cpu,node);
         law_photo_size(cpu,node,base->w,base->h);
         if(saved->text_saved)mobile_message_wrap(cpu,node,saved->text_wrap[0],saved->text_wrap[1],saved->text_limit);
         layout_scale(cpu,node,base->sx,base->sy);layout_position(cpu,node,base->x,base->y);
+        /* gen35: the tech resources row carries its phone offset in the pivot; put the authored pivot back. */
+        if(fabsf(rdss(node+0xd0)-base->px)>.01f||fabsf(rdss(node+0xd4)-base->py)>.01f){
+            wrss(node+0xd0,base->px);wrss(node+0xd4,base->py);call_value(cpu,UINT64_C(0x140F95A20),node,0);
+        }
         if(saved->dock)call_value(cpu,UINT64_C(0x140EC39C0),node,saved->dock);
         if(saved->anchors)call_value(cpu,UINT64_C(0x140EC30A0),node,saved->anchors);
         saved->viewport_width=saved->viewport_height=0;
@@ -381,13 +437,15 @@ static void law_photo_category(CPU *cpu,uint64_t card,float width) {
 
 static int law_photo_layout(CPU *cpu,uint64_t node,float width,float height) {
     unsigned family=law_photo_family(node);if(!family)return 0;
-    const char *name=law_photo_name(node);if(!name)return 1;
+    if(family==2)phone_photo_order(cpu,node);
+    phone_fix_restore(cpu,node);
+    const char *name=law_photo_name(node);if(!name)name="";
     uint64_t parent=rd64(node+0x230);const char *parent_name=parent?law_photo_name(parent):NULL;
     uint64_t grandparent=parent?rd64(parent+0x230):0;
     const char *grandparent_name=grandparent?law_photo_name(grandparent):NULL;
     unsigned full=law_photo_full_canvas(family,name,parent_name,grandparent_name);
     if(applied_scale<=100&&family!=2){law_photo_restore(cpu,node);return 1;}
-    law_photo_geometry g=law_photo_measure(width,height);if(!g.tree_height)return 1;
+    law_photo_geometry g=law_phone_measure(width,height);if(!g.tree_height)return 1;
     law_photo_placing=1;
     if(full){
         if(law_photo_remember(node)){
@@ -563,6 +621,7 @@ static int law_photo_layout(CPU *cpu,uint64_t node,float width,float height) {
             if(law_photo_remember(node)){law_photo_unanchor(cpu,node);law_photo_size(cpu,node,width,height);law_photo_place(cpu,node,0,0,1,1);}
         } else if(!strcmp(name,"ornaments_frame_father_element"))law_photo_place(cpu,node,0,0,width/1296,height/730);
     }
+    phone_law_recipe(cpu,node,width,height);
     law_photo_placing=0;return 1;
 }
 
@@ -592,9 +651,9 @@ static int law_photo_template(CPU *cpu,void (*original)(CPU*)) {
     if(!law_photo_original_transform(anchor,&source_x,&source_y,&source_sx,&source_sy))return 0;
     float x,y,sx,sy,ratio,target_x,target_y;
     if(art){
-        law_photo_geometry g=law_photo_measure(rdss(GVA(0x142980E60)),rdss(GVA(0x142980E64)));
+        law_photo_geometry g=law_phone_measure(rdss(GVA(0x142980E60)),rdss(GVA(0x142980E64)));
         mobile_layout base=law_photo_original(anchor);if(base.w<=0)return 0;
-        ratio=g.art_size/(base.w*source_sx);target_x=12;target_y=60;
+        ratio=g.art_size/(base.w*source_sx);target_x=phone_ui_fix(PHONE_FIX_LAW)?rdss(GVA(0x142980E60))-12-g.art_size:12;target_y=60;
     } else {
         parent_transform(anchor,&x,&y,&sx,&sy);
         target_x=x+sx*(rdss(anchor+0xc0)+rdss(anchor+0xd0)*rdss(anchor+0xf0));

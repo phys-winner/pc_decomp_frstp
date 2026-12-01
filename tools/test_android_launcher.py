@@ -21,7 +21,7 @@ def main():
     classes, dex = out / 'classes', out / 'dex'
     classes.mkdir(parents=True); dex.mkdir()
     source = build.ROOT / 'tests/FrostpunkLauncherTest.java'
-    platform = build.SDK / 'platforms/android-37.0/android.jar'
+    platform = build.SDK / 'platforms/android-37.2/android.jar'
     subprocess.run([str(build.JAVA.parent / 'javac.exe'), '--release', '8', '-encoding', 'UTF-8',
                     '-cp', str(platform) + os.pathsep + str(args.classes or build.FAST / 'java/classes'), '-d', str(classes), str(source)], check=True)
     base_dex = build.FAST / 'dex/classes.dex'
@@ -39,7 +39,7 @@ def main():
         with zipfile.ZipFile(args.apk) as apk:
             assert apk.read('lib/arm64-v8a/' + library.name) == stripped.read_bytes(), 'APK contains a different texture codec'
         library = stripped
-    cmake = build.SDK / 'cmake/3.22.1/bin/cmake.exe'
+    cmake = build.SDK / 'cmake/4.1.2/bin/cmake.exe'
     codec_build = build.ROOT / 'build/texture-converter'
     subprocess.run([str(cmake), '-S', str(build.ROOT / 'android/texconv'), '-B', str(codec_build), '-DFP_TEXTURE_TEST=ON'], check=True, capture_output=True)
     subprocess.run([str(cmake), '--build', str(codec_build), '--target', 'texture_conversion_test', '--parallel', '6'], check=True, capture_output=True)

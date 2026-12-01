@@ -11,6 +11,7 @@
 #include "pipeline.h"
 #include "shaderlib_device.h"
 #include "stability.h"
+#include "font_page_store.h"
 /* The shared launcher's renderer failure record (owner's decision of 24 November 2026): the start stops and
    the launcher offers the next renderer of its list; nothing here switches to another driver. */
 #include "../../launcher-base/native/replacements/renderer_failure.h"
@@ -127,6 +128,12 @@ template <size_t... I> void fill_passthrough(rdvk_fn* table, std::index_sequence
 int init(const rdvk_host* h, rdvk_fn table[RDVK_HOOK_MAX]) {
     if (!h || h->abi != RDVK_ABI || h->size != sizeof(rdvk_host)) return 0;
     host = h;
+    const bool font_spill = property("debug.fp.rdvk_font_spill") != "0";
+    bool font_spill_ready = FontPageStore::configure_spill(h->files_dir, font_spill,
+        [](uint32_t page, size_t bytes, double ms, bool ok) {
+            log("RDVK_FONT_SPILL page=%u bytes=%zu ms=%.3f status=%s", page, bytes, ms, ok ? "ok" : "keep_ram");
+        });
+    log("RDVK_FONT_SPILL enabled=%d ready=%d", int(font_spill), int(font_spill_ready));
     renderer_failure_setup();
     if (h->hook_count != RDVK_HOOK_COUNT) {
         log("RDVK_HOOK_MISMATCH runtime=%u library=%u", h->hook_count, RDVK_HOOK_COUNT);
@@ -138,7 +145,7 @@ int init(const rdvk_host* h, rdvk_fn table[RDVK_HOOK_MAX]) {
         log("RDVK_MODE passthrough hooks=%u", RDVK_HOOK_COUNT);
         return 1;
     }
-    if (!shaderlib_open()) return 0;   /* no build-time shader library in the APK -> D3D11/DXVK */
+    /* Gpu::init selects the modern/compat asset after negotiating the physical device. */
     if (!guard_init()) return 0;   /* safe mode: two crashed native sessions in a row -> D3D11/DXVK */
     return native_init(table);
 }

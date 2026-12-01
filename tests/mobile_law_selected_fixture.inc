@@ -47,6 +47,9 @@ static void law_selected_bounds(uint64_t node,float bounds[4]) {
     bounds[2]=rdss(node+0x100)*sx;bounds[3]=rdss(node+0x104)*sy;
 }
 
+// Synthetic layout passes are separate frames, including after input-registry changes.
+static void law_selected_frame(CPU *cpu){test_milliseconds+=100;fp_mobile_ui_before(cpu);}
+
 static void law_selected_fixture(CPU *cpu,uint64_t screen,uint64_t frame) {
     uint64_t previous=rd64(frame+0x220),saved_rcx=cpu->rcx;wr64(frame+0x220,0);
     float frame_sx=rdss(frame+0xf0),frame_sy=rdss(frame+0xf4);
@@ -100,21 +103,22 @@ static void law_selected_fixture(CPU *cpu,uint64_t screen,uint64_t frame) {
     uint64_t view_reference=scroll;wr64((uintptr_t)law_camera+0xd8,(uintptr_t)&view_reference);wr32((uintptr_t)law_camera+0xd0,2);
     const float camera_initial[4]={638,361,0,1},camera_selected[4]={316,213,0,1},camera_viewport[4]={1280,722,0,0};
     memcpy(law_camera+0x260,camera_initial,16);memcpy(law_camera+0x270,camera_selected,16);memcpy(law_camera+0x280,camera_viewport,16);
-    cpu->rcx=screen;scale=100;fp_mobile_ui_before(cpu);
+    cpu->rcx=screen;scale=100;law_selected_frame(cpu);
     CPU law_cpu=*cpu;law_cpu.rcx=(uintptr_t)law_camera;fp_mobile_law_camera_init(&law_cpu,created_original);
     assert(!memcmp(law_camera+0x260,camera_initial,16)&&!memcmp(law_camera+0x270,camera_selected,16));
     assert(!memcmp(law_camera+0x280,camera_viewport,16));
     uint64_t masks[]={art_mask,art,text_mask};
     for(unsigned i=0;i<3;++i){wr8(masks[i]+0x383,1);wr8(masks[i]+0x385,1);wrss(masks[i]+0x378,75);}
-    cpu->rcx=screen;scale=200;fp_mobile_ui_before(cpu);
-    float table_scale=336.f/458;
-    float art_size=640*.34f-24;
+    cpu->rcx=screen;scale=200;law_selected_frame(cpu);
+    float table_scale=.85f;
+    float art_size=640*.35f-16;
     assert(fabsf(rdss(text_mask+0xf0)-table_scale)<.0001f&&fabsf(rdss(table+0xf0)-1)<.0001f);
     assert(fabsf(rdss(art_mask+0xf0)-art_size/800)<.0001f&&fabsf(rdss(art+0xf0)-1)<.0001f);
     float action_bounds[4],back_bounds[4],portrait_bounds[4];
     law_selected_bounds(action,action_bounds);law_selected_bounds(back,back_bounds);law_selected_bounds(picture,portrait_bounds);
-    assert(fabsf(action_bounds[1]-(66+art_size))<.002f&&fabsf(back_bounds[1]-8)<.002f);
-    assert(portrait_bounds[1]+portrait_bounds[3]<action_bounds[1]);
+    assert(fabsf(action_bounds[0]-172.4f)<.002f&&fabsf(action_bounds[1]-186)<.002f&&fabsf(back_bounds[1]-8)<.002f);
+    // Q14 puts SIGN beside the right-column portrait, below the central paragraph.
+    assert(action_bounds[0]+action_bounds[2]<portrait_bounds[0]);
     assert(action_bounds[1]+action_bounds[3]<304);
     assert(back_bounds[1]+back_bounds[3]<portrait_bounds[1]);
     float backdrop_bounds[4],category_bounds[4],graphic_bounds[4];
@@ -136,7 +140,7 @@ static void law_selected_fixture(CPU *cpu,uint64_t screen,uint64_t frame) {
     assert(fabsf(description_bounds[3]/rdss(category_description+0x104)-1.2f)<.002f);
     float matrix[16]={1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
     CPU paint=*cpu;paint.rdx=(uintptr_t)matrix;
-    const float art_source[]={561.4f,.5f,1281.4f,720.5f},art_target[]={12,60,12+art_size,60+art_size};
+    const float art_source[]={561.4f,.5f,1281.4f,720.5f},art_target[]={420,60,420+art_size,60+art_size};
     memcpy(law_paint_source,art_source,sizeof(art_source));memcpy(law_paint_target,art_target,sizeof(art_target));
     for(unsigned i=0;i<2;++i){
         paint.rcx=masks[i];fp_mobile_ui_template(&paint,law_paint_original);
@@ -145,28 +149,28 @@ static void law_selected_fixture(CPU *cpu,uint64_t screen,uint64_t frame) {
     }
     const float text_source[]={936.7f,420.8f,1307.5f,747.5f};
     memcpy(law_paint_source,text_source,sizeof(text_source));
-    law_paint_target[0]=217.6f;law_paint_target[1]=12+95*table_scale;
-    law_paint_target[2]=217.6f+412*table_scale;law_paint_target[3]=12+(95+363)*table_scale;
+    law_paint_target[0]=152.8f;law_paint_target[1]=140;
+    law_paint_target[2]=152.8f+412*table_scale;law_paint_target[3]=140+363*table_scale;
     paint.rcx=text_mask;fp_mobile_ui_template(&paint,law_paint_original);
     assert(law_paint_draws==3&&paint.rdx==(uintptr_t)matrix&&rdss(text_mask+0x100)==64&&rd8(text_mask+0x383)==1);
     paint.rcx=backdrop_mask;fp_mobile_ui_template(&paint,law_backdrop_original);assert(law_paint_draws==4);
     law_cpu.rcx=(uintptr_t)law_camera;fp_mobile_law_camera(&law_cpu,created_original);
-    assert(rdss((uintptr_t)law_camera+0x260)==318&&rdss((uintptr_t)law_camera+0x264)==152);
-    assert(rdss((uintptr_t)law_camera+0x280)==636&&rdss((uintptr_t)law_camera+0x284)==304);
+    assert(fabsf(rdss((uintptr_t)law_camera+0x260)-68.4f)<.001f&&rdss((uintptr_t)law_camera+0x264)==152);
+    assert(fabsf(rdss((uintptr_t)law_camera+0x280)-136.8f)<.001f&&rdss((uintptr_t)law_camera+0x284)==304);
     uint64_t controls[]={scroll,0,other_law,0},previous_list=rd64(GVA(0x142A89088));uint32_t previous_count=rd32(GVA(0x142A89090));
     wr64(GVA(0x142A89088),(uintptr_t)controls);wr32(GVA(0x142A89090),2);
-    fp_mobile_ui_before(cpu);
+    law_selected_frame(cpu);
     assert(frostpunk_mobile_swipe_target(.5f,.5f,2)==0);
     assert(frostpunk_mobile_swipe_target(.99f,.03f,2)==0);
     assert(frostpunk_mobile_swipe_target(.94f,.5f,2)==0);
     assert(frostpunk_mobile_swipe_target(.99f,.5f,2)==UINT64_MAX);
-    fp_mobile_ui_before(cpu);assert(rd32((uintptr_t)law_camera+0xd0)==1);
-    wr32((uintptr_t)law_camera+0xd0,2);fp_mobile_ui_before(cpu);
+    law_selected_frame(cpu);assert(rd32((uintptr_t)law_camera+0xd0)==1);
+    wr32((uintptr_t)law_camera+0xd0,2);law_selected_frame(cpu);
     assert(frostpunk_mobile_swipe_target(.99f,.5f,2)==UINT64_MAX);
-    wr32(root+0x1e0,2);fp_mobile_ui_before(cpu);assert(rd32((uintptr_t)law_camera+0xd0)==2);
+    wr32(root+0x1e0,2);law_selected_frame(cpu);assert(rd32((uintptr_t)law_camera+0xd0)==2);
     wr32(root+0x1e0,0);
     wr64(GVA(0x142A89088),previous_list);wr32(GVA(0x142A89090),previous_count);
-    wr32(second_category+0x1e0,0);fp_mobile_ui_before(cpu);law_selected_bounds(category_graphic,graphic_bounds);
+    wr32(second_category+0x1e0,0);law_selected_frame(cpu);law_selected_bounds(category_graphic,graphic_bounds);
     assert(graphic_bounds[2]>200&&graphic_bounds[2]<category_bounds[2]);
     law_selected_bounds(category,category_bounds);category_center=category_bounds[0]+category_bounds[2]*.5f;
     law_selected_bounds(category_title,title_bounds);law_selected_bounds(category_description,description_bounds);
@@ -179,19 +183,19 @@ static void law_selected_fixture(CPU *cpu,uint64_t screen,uint64_t frame) {
     wr64((uintptr_t)callback,(uintptr_t)&owner);wr64((uintptr_t)callback+8,GVA(0x141A5FBB0));
     wr64(action,GVA(0x141D79F78));wr64(action+0x258,(uintptr_t)callback);wr32(action+0x260,1);
     controls[0]=action;wr64(GVA(0x142A89088),(uintptr_t)controls);wr32(GVA(0x142A89090),1);
-    wr32((uintptr_t)law_camera+0xd0,2);fp_mobile_ui_before(cpu);
+    wr32((uintptr_t)law_camera+0xd0,2);law_selected_frame(cpu);
     assert(frostpunk_mobile_swipe_target(.99f,.5f,2)==UINT64_MAX);
-    fp_mobile_ui_before(cpu);assert(rd32((uintptr_t)law_camera+0xd0)==1);
+    law_selected_frame(cpu);assert(rd32((uintptr_t)law_camera+0xd0)==1);
     // Actual native paths can bypass both camera wrappers. Bind a fresh controller solely through its callback.
     _Alignas(16) unsigned char unhooked_camera[0x300]={0};owner=(uintptr_t)unhooked_camera;
     wr64(owner+0xd8,(uintptr_t)&view_reference);wr32(owner+0xd0,2);
     memcpy(unhooked_camera+0x260,camera_initial,16);memcpy(unhooked_camera+0x270,camera_selected,16);memcpy(unhooked_camera+0x280,camera_viewport,16);
-    fp_mobile_ui_before(cpu);assert(rdss(owner+0x280)==636&&rdss(owner+0x284)==304);
-    wr32(root+0x1e0,2);scale=100;fp_mobile_ui_before(cpu);
+    law_selected_frame(cpu);assert(fabsf(rdss(owner+0x280)-136.8f)<.001f&&rdss(owner+0x284)==304);
+    wr32(root+0x1e0,2);scale=100;law_selected_frame(cpu);
     assert(!memcmp(unhooked_camera+0x260,camera_initial,16)&&!memcmp(unhooked_camera+0x270,camera_selected,16));
     assert(!memcmp(unhooked_camera+0x280,camera_viewport,16)); // Hidden live widgets restore the camera before reopening.
     wr32(root+0x1e0,0);
-    scale=100;fp_mobile_ui_before(cpu);
+    scale=100;law_selected_frame(cpu);
     wr64(GVA(0x142A89088),previous_list);wr32(GVA(0x142A89090),previous_count);
     law_cpu.rcx=(uintptr_t)law_camera;fp_mobile_law_camera(&law_cpu,created_original);
     assert(!memcmp(law_camera+0x260,camera_initial,16)&&!memcmp(law_camera+0x270,camera_selected,16));

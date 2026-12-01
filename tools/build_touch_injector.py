@@ -9,7 +9,7 @@ def main():
     out = ROOT / 'build/android-touch-controls/injector'
     out.mkdir(parents=True, exist_ok=True)
     cfg = json.loads((ROOT / 'port.json').read_text())
-    platform = Path(cfg['android_sdk']) / 'platforms/android-36/android.jar'
+    platform = Path(cfg['android_sdk']) / 'platforms/android-37.2/android.jar'
     portable = portable_apk_tools()
     java = portable['java_exe'].parent
     def run(args):

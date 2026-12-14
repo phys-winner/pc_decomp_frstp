@@ -71,9 +71,7 @@ void L_000140E26F90(CPU *c)
     SET64(c->r8, flags_logicz(c, c->r8 & 0xFFFFFFFFFFFFFFFCull, 8)); /* 000140E26FAA: and r8, 0xfffffffffffffffc */
     SET64(c->rax, flags_add(c, c->rax, c->r8, 8));               /* 000140E26FAE: add rax, r8 */
     SET32(c->r8, fp_ring_load32((c->rcx + 0x8ull)));                       /* 000140E26FB1: mov r8d, dword ptr [rcx + 8] */
-    { uint64_t _n=c->rax, _d=(uint64_t)(c->r8);                  /* 000140E26FB5: div r8 */
-      if (c->rdx != 0) RECOMP_TODO(0x140E26FB5, "div: true 128-bit numerator"); /* 000140E26FB5: div r8 */
-      c->rax=_n/_d; c->rdx=_n%_d; }                              /* 000140E26FB5: div r8 */
+    frostpunk_divide(c, (uint64_t)(c->r8), 8, 0, 0x140E26FB5ull); /* 000140E26FB5: div r8 */
     __atomic_thread_fence(__ATOMIC_SEQ_CST);                     /* 000140E26FB8: lock or dword ptr [rsp], 0 */
     fp_ring_store32((c->rsp), (uint32_t)(flags_logicz(c, fp_ring_load32((c->rsp)) | 0x0u, 4))); /* 000140E26FB8: lock or dword ptr [rsp], 0 */
     SET32(c->r10, flags_logicz(c, R32(c->r10) ^ R32(c->r10), 4)); /* 000140E26FBD: xor r10d, r10d */

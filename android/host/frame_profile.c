@@ -1,3 +1,4 @@
+#include "native_worker.h"
 #include "frame_profile.h"
 #include <errno.h>
 #include <inttypes.h>
@@ -343,6 +344,7 @@ static void watchdog_report(uint64_t stall_ms) {
     fflush(stderr);
 }
 static void *watchdog_main(void *unused) {
+    fp_native_worker("watchdog", 1);
     (void)unused;
     uint64_t reported = 0;
     for (;;) {

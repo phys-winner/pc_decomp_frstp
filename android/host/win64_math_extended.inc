@@ -12,7 +12,16 @@ static uint64_t extended_transcend(uint64_t bits,unsigned kind,unsigned rounding
 #else
     unsigned control=_mm_getcsr();_mm_setcsr(0x1f80u|(wide?rounding<<13:0));
 #endif
-    if(kind<5){double (*volatile function)(double)=functions[kind];output=function(input);}
+    if(kind==6){
+        float value=(float)input;
+#if defined(__ANDROID__)
+        int sign;value=lgammaf_r(value,&sign);
+#else
+        float (*volatile function)(float)=lgammaf;value=function(value);
+#endif
+        uint32_t low;memcpy(&low,&value,4);result=low;output=0;
+    }
+    else if(kind<5){double (*volatile function)(double)=functions[kind];output=function(input);}
     else{
 #if defined(__ANDROID__)
         int sign;output=lgamma_r(input,&sign);
@@ -20,7 +29,8 @@ static uint64_t extended_transcend(uint64_t bits,unsigned kind,unsigned rounding
         double (*volatile function)(double)=lgamma;output=function(input);
 #endif
     }
-    if(wide)memcpy(&result,&output,8);
+    if(kind==6){ /* The binary32 implementation already rounded once. */ }
+    else if(wide)memcpy(&result,&output,8);
     else{
         float narrowed;
 #if defined(__aarch64__)
@@ -29,7 +39,7 @@ static uint64_t extended_transcend(uint64_t bits,unsigned kind,unsigned rounding
             :[out]"=w"(narrowed):[mode]"r"(conversion),[in]"w"(output):"memory");
 #else
         unsigned status=_mm_getcsr()&63u;_mm_setcsr(0x1f80u|(rounding<<13)|status);
-        narrowed=_mm_cvtss_f32(_mm_cvtsd_ss(_mm_setzero_ps(),_mm_set_sd(output)));
+        narrowed=native_narrow64(output);
 #endif
         uint32_t low;memcpy(&low,&narrowed,4);result=low;
     }
@@ -149,7 +159,7 @@ static int extended_math_call(CPU *c,const char *name){
             if(m<UINT64_C(0x10000000000000))flags|=2;
             if(!kind){
                 if((flags&8u)&&!sign)win64_stdio_set_errno(34);
-                if(sign&&m>UINT64_C(0x4087500000000000)){result=rounding==2?1:0;flags=0;}
+                if(sign&&m>UINT64_C(0x4087500000000000)){result=0;flags=48;}
                 if(c->mxcsr&(32768u|64u)){if((result&UINT64_C(0x7ff0000000000000))==0)result=0;}
             }else if(c->mxcsr&32768u){if((result&UINT64_C(0x7ff0000000000000))==0)result=sign;}
         }

@@ -113,7 +113,7 @@ final class TouchControls extends View {
      * construction tools is active, the city camera works and no menu, loading or ring covers the city. */
     private void updateCenterMode(int state){
         int painter=(state>>>29)&7;
-        boolean touch=!loading&&!startupFailed&&!gamepadActive&&!mouseConstruction&&((Activity)getContext()).hasWindowFocus();
+        boolean touch=!loading&&!startupFailed&&!hideTouchForGamepad()&&!mouseConstruction&&((Activity)getContext()).hasWindowFocus();
         if(touch!=touchAim&&nativeCamera(8,touch?1:0,0,0,0))touchAim=touch;
         boolean next=touch&&(state&2048)==0&&(state&1)!=0&&(state&SWITCH_MENU)==0
             &&(state&(1<<22))==0
@@ -424,6 +424,7 @@ final class TouchControls extends View {
         postDelayed(release, 160);
     }
     void cancel() {
+        stopRumble(); stylusDown=false;
         gesture.cancel();
         releasePointer();
         nativeCamera(2, 0, 0, 0, 0);
@@ -473,6 +474,10 @@ final class TouchControls extends View {
             paint.setColor(0xffffb04c);float start=left+(right-left)*phase;
             canvas.drawRect(start,y,Math.min(right,start+(right-left)*.2f),y+dp(4),paint);
             postInvalidateDelayed(40);return;
+        }
+        if (hideTouchForGamepad()) {
+            if (gamepadActive) { paint.setColor(Color.WHITE); canvas.drawCircle(cursorX, cursorY, dp(4), paint); }
+            return;
         }
         drawSwitchMenu(canvas);
         if(centerMode)drawConstruction(canvas);
@@ -835,6 +840,71 @@ final class TouchControls extends View {
         }
         invalidate();return true;
     }
+    static boolean realGamepad(InputDevice device) {
+        if (device == null || device.isVirtual()) return false;
+        String name = device.getName();
+        name = name == null ? "" : name.toLowerCase(java.util.Locale.ROOT);
+        if (name.contains("fingerprint") || name.startsWith("uinput-fpc")
+                || name.startsWith("uinput-goodix") || name.contains("gpio-keys")) return false;
+        if (device.supportsSource(InputDevice.SOURCE_JOYSTICK)
+                && device.getMotionRange(MotionEvent.AXIS_X, InputDevice.SOURCE_JOYSTICK) != null
+                && device.getMotionRange(MotionEvent.AXIS_Y, InputDevice.SOURCE_JOYSTICK) != null) return true;
+        if (!device.supportsSource(InputDevice.SOURCE_GAMEPAD)) return false;
+        for (boolean supported : device.hasKeys(KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_BUTTON_B,
+                KeyEvent.KEYCODE_BUTTON_X, KeyEvent.KEYCODE_BUTTON_Y, KeyEvent.KEYCODE_BUTTON_START))
+            if (supported) return true;
+        return false;
+    }
+    private android.os.Vibrator rumbleVibrator;
+    synchronized boolean rumble(int left, int right) {
+        try {
+            if (!"1".equals(com.frostpunk.staticrecomp.launcher.Launch.option(getContext(), "rumble"))) {
+                stopRumble(); return false;
+            }
+            android.os.Vibrator target = null;
+            InputDevice device = InputDevice.getDevice(gamepadId);
+            if (realGamepad(device)) {
+                if (android.os.Build.VERSION.SDK_INT >= 31) {
+                    android.os.VibratorManager manager = device.getVibratorManager();
+                    if (manager != null) target = manager.getDefaultVibrator();
+                } else target = device.getVibrator();
+            }
+            if (target == null || !target.hasVibrator())
+                target = (android.os.Vibrator)getContext().getSystemService(Context.VIBRATOR_SERVICE);
+            if (target == null || !target.hasVibrator()) return false;
+            if (rumbleVibrator != null && rumbleVibrator != target) rumbleVibrator.cancel();
+            rumbleVibrator = target;
+            int strength = Math.max(left, right);
+            if (strength == 0) { stopRumble(); return true; }
+            // Bounded pulse: process death or a missing guest stop cannot leave a motor running.
+            int amplitude = Math.max(1, Math.min(255, (strength * 255 + 32767) / 65535));
+            target.vibrate(android.os.VibrationEffect.createOneShot(800, amplitude));
+            return true;
+        } catch (RuntimeException unavailable) { return false; }
+    }
+    synchronized void stopRumble() {
+        if (rumbleVibrator != null) { rumbleVibrator.cancel(); rumbleVibrator = null; }
+    }
+    private boolean hideTouchForGamepad() {
+        return gamepadActive && !"1".equals(com.frostpunk.staticrecomp.launcher.Launch.option(getContext(), "gamepad_touch"));
+    }
+    private static boolean stylusEvent(MotionEvent event) {
+        int tool = event.getToolType(event.getActionIndex());
+        return tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_ERASER;
+    }
+    private boolean stylusDown;
+    private boolean stylus(MotionEvent event) {
+        if (getWidth() <= 0 || getHeight() <= 0) return true;
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) { gesture.cancel(); releasePointer(); stopGamepad(); stylusDown = true; }
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL
+                || action == MotionEvent.ACTION_HOVER_EXIT) stylusDown = false;
+        if (!mouseConstruction) { mouseConstruction = true; updateCenterMode(mode(centerX(),centerY())); }
+        int buttons = (event.getButtonState() & (MotionEvent.BUTTON_STYLUS_PRIMARY | MotionEvent.BUTTON_STYLUS_SECONDARY)) != 0
+            ? MotionEvent.BUTTON_SECONDARY : stylusDown ? MotionEvent.BUTTON_PRIMARY : 0;
+        if (action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_HOVER_EXIT) buttons = 0;
+        return nativeMouse(action, buttons, event.getMetaState(), event.getX()/getWidth(), event.getY()/getHeight(), 0, 0);
+    }
     private boolean mouse(MotionEvent event) {
         if (getWidth() <= 0 || getHeight() <= 0) return true;
         if(!mouseConstruction){mouseConstruction=true;updateCenterMode(mode(centerX(),centerY()));}
@@ -843,6 +913,7 @@ final class TouchControls extends View {
             event.getAxisValue(MotionEvent.AXIS_HSCROLL), event.getAxisValue(MotionEvent.AXIS_VSCROLL));
     }
     @Override public boolean onTouchEvent(MotionEvent event) {
+        if(stylusEvent(event))return stylus(event);
         if(event.isFromSource(InputDevice.SOURCE_MOUSE))return mouse(event);
         if(event.getActionMasked()==MotionEvent.ACTION_DOWN){
             stopGamepad();mouseConstruction=false;updateCenterMode(mode(centerX(),centerY()));
@@ -850,6 +921,7 @@ final class TouchControls extends View {
         return constructionTouch(event)||switchTouch(event)||gesture.touch(event);
     }
     @Override public boolean onGenericMotionEvent(MotionEvent event) {
+        if (stylusEvent(event)) return stylus(event);
         if (gamepadMotion(event)) return true;
         return event.isFromSource(InputDevice.SOURCE_MOUSE) ? mouse(event) : super.onGenericMotionEvent(event);
     }
@@ -859,7 +931,8 @@ final class TouchControls extends View {
         if (w != oldw || h != oldh) { cancel(); cursorX = w * .5f; cursorY = h * .5f; }
     }
     private float stickX,stickY,cursorStickX,cursorStickY,triggerZoom;
-    private int gamepadId=-1,hatY;
+    private volatile int gamepadId=-1;
+    private int hatY;
     private long gamepadFrame;
     private boolean gamepadScheduled;
     private final Runnable gamepadTick = new Runnable(){@Override public void run(){
@@ -891,7 +964,7 @@ final class TouchControls extends View {
         return Math.abs(value)<=dead?0:Math.copySign(Math.min(1,(Math.abs(value)-dead)/(1-dead)),value);
     }
     boolean gamepadMotion(MotionEvent event){
-        if(!event.isFromSource(InputDevice.SOURCE_JOYSTICK))return false;
+        if(!event.isFromSource(InputDevice.SOURCE_JOYSTICK)||!realGamepad(event.getDevice()))return false;
         gamepadAxes(event.getDeviceId(),event.getSource(),new float[]{event.getAxisValue(MotionEvent.AXIS_X),event.getAxisValue(MotionEvent.AXIS_Y),event.getAxisValue(MotionEvent.AXIS_Z),event.getAxisValue(MotionEvent.AXIS_RZ),event.getAxisValue(MotionEvent.AXIS_LTRIGGER),event.getAxisValue(MotionEvent.AXIS_RTRIGGER),event.getAxisValue(MotionEvent.AXIS_HAT_Y)});
         return true;
     }
@@ -902,7 +975,7 @@ final class TouchControls extends View {
         if(getContext() instanceof MainActivity)((MainActivity)getContext()).onGamepadAttached();
     }
     void gamepadAxes(int id,int source,float[] values){
-        if(values.length!=7)return;
+        if(values.length!=7||!realGamepad(InputDevice.getDevice(id)))return;
         noteGamepad(id);
         InputDevice device=InputDevice.getDevice(id);
         stickX=axis(values[0],device,source,MotionEvent.AXIS_X);stickY=axis(values[1],device,source,MotionEvent.AXIS_Y);
@@ -915,6 +988,7 @@ final class TouchControls extends View {
         if(!gamepadScheduled){gamepadScheduled=true;postOnAnimation(gamepadTick);}
     }
     boolean gamepadKey(KeyEvent event){
+        if (!realGamepad(event.getDevice())) return false;
         if(!event.isFromSource(InputDevice.SOURCE_GAMEPAD) && !event.isFromSource(InputDevice.SOURCE_JOYSTICK))return false;
         boolean down=event.getAction()==KeyEvent.ACTION_DOWN;
         int state=mode(cursorX,cursorY),key=event.getKeyCode();

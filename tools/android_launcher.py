@@ -9,7 +9,7 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = 'com.frostpunk.staticrecomp'
-VERSION = ('0.5-dev', 11)
+VERSION = ('0.5.1-dev', 12)
 LANGUAGES = ('en', 'ru', 'de', 'pl', 'fr', 'es', 'it', 'pt-BR', 'tr', 'ja', 'ko', 'zh-CN', 'fa', 'cs', 'hu')
 
 
@@ -90,6 +90,9 @@ def prepare(work, manifest_text):
     manifest_text = manifest_text.replace('<activity ', '<!-- launcher:application -->\n    <activity ', 1)
     manifest_text = manifest_text.replace('<intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>', '')
     manifest_text = manifest_text.replace('android:launchMode="singleTask"', 'android:launchMode="singleTop"')
+    if 'android.game_mode_config' not in manifest_text:
+        manifest_text = manifest_text.replace('</application>',
+            '<meta-data android:name="android.game_mode_config" android:resource="@xml/game_mode_config" />\n  </application>')
     manifest.write_text(manifest_text, encoding='utf-8')
     result = launcher.prepare(ROOT / 'android/port.json', manifest, work / 'prepared')
     from package_game_data import port_ui_patch
@@ -137,7 +140,8 @@ def patch(result, name, edits):
     source = next(Path(p) for p in result['sources'] if Path(p).name == name)
     text = source.read_text(encoding='utf-8')
     for before, after in edits.items():
-        assert text.count(before) == 1, name + ': ' + before
+        if text.count(before) != 1:
+            raise RuntimeError(name + ": anchor drift: " + before)
         text = text.replace(before, after)
     source.write_text(text, encoding='utf-8', newline='\n')
     return source
@@ -147,21 +151,21 @@ def base_extensions(result):
     """Frostpunk's additions to the shared base. android/launcher-base stays a verbatim copy of ../launcher
     (plus ZipIntegrity.java), so a refresh is a copy; everything the port adds is applied here."""
     patch(result, 'Texts.java', {
-        'static final String[] LANGUAGES = {"en", "ru", "de", "pl"};':
+        'static final String[] LANGUAGES = {"en", "ru", "de", "pl", "fr", "it", "es", "cs"};':
             'static final String[] LANGUAGES = {' + ', '.join('"%s"' % code for code in LANGUAGES) + '};\n'
             '    private static JSONObject translations;',
-        '        return "uk".equals(language) || "be".equals(language) ? "ru" : language;':
-            '        if ("pt".equals(language)) return "pt-BR";\n'
-            '        if ("zh".equals(language)) return "zh-CN";\n'
-            '        return "uk".equals(language) || "be".equals(language) ? "ru" : language;',
-        '    static String t(Context context, int id) { return TEXTS[id][column(context)]; }':
+        '        return supportedColumn("uk".equals(language) || "be".equals(language) ? "ru" : language);':
+            '        if ("pt".equals(language)) return supportedColumn("pt-BR");\n'
+            '        if ("zh".equals(language)) return supportedColumn("zh-CN");\n'
+            '        return supportedColumn("uk".equals(language) || "be".equals(language) ? "ru" : language);',
+        '    static String t(Context context, int id) { return pick(column(context), TEXTS[id]); }':
             """    static String t(Context context, int id) {
         String[] row = TEXTS[id];
         int selected = column(context);
-        return selected < row.length ? row[selected] : translated(context, row[0]);
+        return translated(context, pick(selected, row));
     }
 
-    /** Languages beyond the base's four: assets/launcher/translations.json, keyed by the English text. */
+    /** Languages beyond the base's eight: assets/launcher/translations.json, keyed by the English text. */
     static synchronized String translated(Context context, String english) {
         if (context == null || english == null || english.isEmpty()) return english;
         String language = language(context);
@@ -176,11 +180,20 @@ def base_extensions(result):
 
     static String english(int id) { return TEXTS[id][0]; }
 
-    /** A row of the base's four languages (HudField titles) in the launcher's language. */
+    /** A row of the base's eight languages (HudField titles) in the launcher's language. */
     static String pick(Context context, String[] row) {
         int selected = column(context);
-        return selected < row.length ? row[selected] : translated(context, row[0]);
+        return translated(context, pick(selected, row));
     }""",
+        '    static String pick(int column, String... row) {':
+            '    static int baseColumn(int column) {\n'
+            '        String[] base = {"en", "ru", "de", "pl", "fr", "it", "es", "cs"};\n'
+            '        if (column < 0 || column >= LANGUAGES.length) return -1;\n'
+            '        for (int i = 0; i < base.length; ++i) if (base[i].equals(LANGUAGES[column])) return i;\n'
+            '        return -1;\n'
+            '    }\n\n'
+            '    static String pick(int column, String... row) {\n'
+            '        column = baseColumn(column);',
         '        if (text.isEmpty()) text = map.optString("en", "");':
             '        if (text.isEmpty()) text = translated(context, map.optString("en", ""));',
     })
@@ -201,6 +214,11 @@ def base_extensions(result):
             '            + "\\nRAM: " + FrostpunkDevice.memory(context)\n'
             '            + "\\nGPU: " + gpu + "\\nRenderer: " + renderer\n'
             '            + "\\nInstall: " + FrostpunkDevice.installKind(context)',
+    })
+    # Report live native placement in both the HUD CPU row and exported system metrics.
+    patch(result, 'SystemInfo.java', {
+        'if (HudField.CPU.in(mask)) add(rows, "CPU:", soc);':
+            'if (HudField.CPU.in(mask)) add(rows, "CPU:", soc + " · " + '            '(Os.getenv("FROSTPUNK_CORE_POLICY") != null ? Os.getenv("FROSTPUNK_CORE_POLICY") : "android"));',
     })
     # Frostpunk publishes -dev prereleases, which /releases/latest skips: its Updates.java also reads
     # the release list. The override is the shared class of the pinned revision plus that fallback.
@@ -328,14 +346,8 @@ def activity_extensions(result):
         '            if (!option.rendererSetting || (option.arm64Only && !android.os.Process.is64Bit())) continue;':
             '            if (!option.rendererSetting || option.key.startsWith("fix_") || (option.arm64Only && !android.os.Process.is64Bit())) continue;',
         # Persistent profiles use /sdcard/Frostpunk even with app-owned game files.
-        '''    private boolean needsAllFiles() {
-        if (!spec.allFilesAccess) return false;
-        for (Spec.Distribution d : spec.distributions)
-            for (Spec.Part p : d.parts) if (!Storage.own(this, Install.folder(this, spec, d, p))) return true;
-        return false;
-    }''': '''    private boolean needsAllFiles() {
-        return spec.allFilesAccess;
-    }''',
+        '    private boolean needsAllFiles() { return needsAllFiles(selected); }':
+            '    private boolean needsAllFiles() { return spec.allFilesAccess || needsAllFiles(selected); }',
         # A start goes through the data check, the texture quality check and the renderer question.
         '''        try {
             Launch.start(this, d, renderer, hooks);
@@ -350,14 +362,16 @@ def activity_extensions(result):
             '        refresh(Texts.PERM_FILES, Texts.PLAY, Texts.GAME_FILES, Texts.RENDERER, Texts.TEXTURES, Texts.SPACE);\n'
             '        fpFinished(job);\n'
             '        if (job instanceof Install.UnpackJob && job.failure == null) refresh(Texts.OPTIONS);',
-        # Fifteen languages: rows of the base's four fall back to translations.json.
-        'names[field.ordinal()] = field.title[Texts.column(this)];': 'names[field.ordinal()] = Texts.pick(this, field.title);',
+        # Fifteen languages: rows of the base's eight fall back to translations.json.
+        'names[field.ordinal()] = Texts.pick(Texts.column(this), field.title);': 'names[field.ordinal()] = Texts.pick(this, field.title);',
+        'int vendor = HyperOs.vendor(), column = Texts.column(this);':
+            'int vendor = HyperOs.vendor(), column = Texts.baseColumn(Texts.column(this));',
         'HyperOs.advice(vendor, column)': 'Texts.translated(this, HyperOs.advice(vendor, column))',
         # The tool's name (realme/OPPO "Game Assistant") in the same words as the translated advice.
         'String system = HyperOs.system(vendor, Build.MANUFACTURER), tool = HyperOs.tool(vendor, column);':
             'String system = HyperOs.system(vendor, Build.MANUFACTURER), tool = Texts.translated(this, HyperOs.tool(vendor, column));',
         '.setMessage(Texts.fmt(this, Texts.HYPEROS_FAILED, HyperOs.tool(vendor, Texts.column(this))))':
-            '.setMessage(Texts.fmt(this, Texts.HYPEROS_FAILED, Texts.translated(this, HyperOs.tool(vendor, Texts.column(this)))))',
+            '.setMessage(Texts.fmt(this, Texts.HYPEROS_FAILED, Texts.translated(this, HyperOs.tool(vendor, Texts.baseColumn(Texts.column(this))))))',
         'names.add(new java.util.Locale(code).getDisplayLanguage(new java.util.Locale(code)));':
             'names.add(java.util.Locale.forLanguageTag(code).getDisplayName(java.util.Locale.forLanguageTag(code)));',
     }
@@ -513,6 +527,10 @@ def ndk_root():
 
 def main_java(text):
     assert text.count('super.onCreate(state);') == 1
+    if text.count('import android.app.NativeActivity;') != 1 or text.count('private TextView status;') != 1:
+        raise RuntimeError('MainActivity import/status anchor drift')
+    if text.count('public void showNativeStatus(final String text) {') != 1:
+        raise RuntimeError('MainActivity native status anchor drift')
     text = text.replace('import android.app.NativeActivity;',
                         'import android.app.NativeActivity;\nimport '+PACKAGE+'.launcher.Launch;')
     text = text.replace('private TextView status;', 'private Launch launch;\n    private volatile boolean presented;\n    private TextView status;')

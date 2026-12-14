@@ -542,6 +542,7 @@ uint32_t take_slot() {
         vk.vkResetQueryPool(gpu.device, pool, 0, QUERY_POOL_SIZE);
         uint32_t base = uint32_t(query_pools.size()) * QUERY_POOL_SIZE;
         query_pools.push_back(pool);
+        renderer_query_pools.fetch_add(1, std::memory_order_relaxed);
         for (uint32_t i = QUERY_POOL_SIZE; i-- > 0;) free_slots.push_back(base + i);
         log("RDVK_QUERY_POOL occlusion pools=%zu", query_pools.size());
     }

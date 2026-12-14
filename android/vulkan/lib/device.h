@@ -45,12 +45,15 @@ public:
     void release(const Allocation& allocation);
     void log_usage(const char* reason, uint64_t request = 0);
     void destroy();
+    /* Memory property bits that staging (CPU-access, GPU-written) allocations skip when another type fits. */
+    void set_staging_avoid(VkMemoryPropertyFlags flags) { staging_avoid_ = flags; }
     uint64_t allocated_bytes() const { return allocated_.load(std::memory_order_relaxed); }
     uint64_t used_bytes() const { return used_.load(std::memory_order_relaxed); }
 private:
     struct Range { VkDeviceSize offset, size; };
     struct Block { VkDeviceMemory memory = VK_NULL_HANDLE; uint8_t* mapped = nullptr; VkDeviceSize size = 0; uint32_t type = 0; std::vector<Range> free; };
-    int choose(uint32_t bits, VkMemoryPropertyFlags required, VkMemoryPropertyFlags preferred) const;
+    int choose(uint32_t bits, VkMemoryPropertyFlags required, VkMemoryPropertyFlags preferred, VkMemoryPropertyFlags avoid = 0) const;
+    VkMemoryPropertyFlags staging_avoid_ = 0;
     std::mutex mutex_;
     VkPhysicalDeviceMemoryProperties properties_{};
     VkDeviceSize granularity_ = 1;
@@ -148,6 +151,7 @@ class Gpu {
 public:
     ~Gpu();
     bool init();
+    size_t failure_context(char* out, size_t cap) const;
     void destroy();
 
     VkInstance instance = VK_NULL_HANDLE;

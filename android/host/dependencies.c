@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "dependencies.h"
 #include "win64.h"
+#include "guest_ranges.h"
 #include "../../generated/dependencies/msvcp140/dependency_image.h"
 
 #include <inttypes.h>
@@ -9,6 +10,23 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+
+_Static_assert(DEPENDENCY_BASE==UINT64_C(0x1a0000000) && DEPENDENCY_SIZE<=0xa0000u,
+               "update early dependency reservation");
+
+static fp_guest_range standalone_guest_ranges[]=FP_GUEST_RANGES;
+__attribute__((constructor(101))) static void reserve_standalone_guest_ranges(void) {
+    if (fp_app_claim_guest_range) return;
+    for (size_t i=0;i<sizeof(standalone_guest_ranges)/sizeof(standalone_guest_ranges[0]);++i)
+        fp_range_reserve(&standalone_guest_ranges[i]);
+}
+void *fp_claim_guest_range(uintptr_t base,size_t size,char *error,size_t capacity) {
+    if (fp_app_claim_guest_range) return fp_app_claim_guest_range(base,size,error,capacity);
+    for (size_t i=0;i<sizeof(standalone_guest_ranges)/sizeof(standalone_guest_ranges[0]);++i)
+        if (base==standalone_guest_ranges[i].base)
+            return fp_range_claim(&standalone_guest_ranges[i],base,size,error,capacity);
+    errno=EINVAL; fp_range_report(base,size,error,capacity); return MAP_FAILED;
+}
 
 typedef struct { uint64_t va; frostpunk_dependency_fn fn; } dependency_entry;
 typedef struct { uint64_t slot; const char *dll; const char *name; } dependency_import;
@@ -171,10 +189,12 @@ void frostpunk_dependencies_init(CPU *c) {
         DEPENDENCY_BASE+read32(dependency_file+pe+24+16)!=DEPENDENCY_ENTRY ||
         !fits(0,DEPENDENCY_HEADERS,sizeof(dependency_file)) || DEPENDENCY_HEADERS>DEPENDENCY_SIZE)
         dependency_stop(73,"compiled private PE identity/geometry mismatch",pe);
-    unsigned char *image=mmap((void *)(uintptr_t)DEPENDENCY_BASE,DEPENDENCY_SIZE,PROT_READ|PROT_WRITE,
-                              MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
-    if (image==MAP_FAILED) dependency_stop(73,"mmap failed",DEPENDENCY_BASE);
-    if ((uintptr_t)image!=DEPENDENCY_BASE) { munmap(image,DEPENDENCY_SIZE); dependency_stop(73,"preferred mapping unavailable",DEPENDENCY_BASE); }
+    char mapping_error[8192];
+    unsigned char *image=fp_claim_guest_range(DEPENDENCY_BASE,DEPENDENCY_SIZE,mapping_error,sizeof(mapping_error));
+    if (image==MAP_FAILED) {
+        fprintf(stderr,"STOP msvcp140 mapping failed: %s\n",mapping_error);
+        exit(73);
+    }
     memcpy(image,dependency_file,DEPENDENCY_HEADERS);
     for (size_t i=0;i<sizeof(dependency_sections)/sizeof(dependency_sections[0]);++i) {
         const dependency_section *s=&dependency_sections[i];

@@ -26,6 +26,7 @@ extra_host = ['android/host/zip_files.c', 'reference/launcher-zipmount/zipmount.
 release_host = ['android/host/' + name + '.c' for name in
                 ('fan_languages', 'guid_search_native', 'entity_walk_native', 'visibility_native')]
 source_names = sorted(set(json.loads(builder.CANONICAL.read_text())['sources'] + builder.EXTRA_HOST + extra_host + release_host))
+source_names = sorted(set(source_names + ['android/host/win64_openal.c']))
 source_pins = {name: builder.sha(ROOT / builder.SOURCE_OVERRIDE.get(name, name)) for name in source_names}
 source_pins.update({str(p.relative_to(ROOT)): builder.sha(p) for p in sorted((ROOT / 'android/host').glob('*.h'))})
 source_pins['android/host/switch_texture_caps.inc'] = builder.sha(ROOT / 'android/host/switch_texture_caps.inc')

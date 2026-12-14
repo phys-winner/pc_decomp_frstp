@@ -1,5 +1,6 @@
 /* Exercise the production parser and all four consumers' mask projections. */
 #include <assert.h>
+#include <inttypes.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,7 +30,7 @@ static const unsigned review[]={0x200,0x400,0x800,0x1000,0x2000,0x10000,0x40000}
 static const unsigned law[]={0x100,0x4000,0x200000,0x1000000};
 static const unsigned selection[]={0x8000,0x20000,0x80000,0x20000000,0x40000000};
 static const unsigned followup[]={0x20,0x40};
-static void check(unsigned disabled){
+static void check(uint64_t disabled){
     assert(phone_ui_disabled()==disabled);
     unsigned g=phone_ui_general_enabled(),r=phone_review_mask();
     for(unsigned i=0;i<5;++i)assert(!!(g&(1u<<i))==!(disabled&general[i]));
@@ -45,7 +46,7 @@ int main(void){
 #ifdef __ANDROID__
     assert(reads==2); /* consumers never re-read within a polling window */
 #endif
-    const char *defaults[]={NULL,"","0","0x0","garbage","10x","-1","+1","100000000","ffffffffffffffffffffffff"};
+    const char *defaults[]={NULL,"","0","0x0","garbage","10x","-1","+1","10000000000000000","ffffffffffffffffffffffff"};
     for(unsigned i=0;i<sizeof(defaults)/sizeof(*defaults);++i){
         set_mask(defaults[i]);now_ns+=500000000;check(0);
     }
@@ -62,5 +63,8 @@ int main(void){
     char value[32];snprintf(value,sizeof(value),"0x%x",all);
     set_mask(value);now_ns+=500000000;check(all);
     set_mask("ffffffff");now_ns+=500000000;check(UINT32_MAX);
+    snprintf(value,sizeof(value),"%" PRIx64,PHONE_TECH_CARD_TOP);
+    set_mask(value);now_ns+=500000000;check(PHONE_TECH_CARD_TOP);
+    assert(!phone_ui_fix(PHONE_TECH_CARD_TOP));
     puts("PASS: shared UI disable parser, 23 independent fixes, defaults, malformed values, polling, restore, combined mask");
 }

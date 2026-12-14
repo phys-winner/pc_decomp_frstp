@@ -997,9 +997,17 @@ static void crt_exit_cleanup(CPU *c) {
     crt_exit_leave();
 }
 
+extern int frostpunk_android_rumble_available(void) __attribute__((weak));
+extern int frostpunk_android_rumble(unsigned left, unsigned right) __attribute__((weak));
 static int execute(CPU *c,const char *dll,const char *name) {
     uint64_t a=c->rcx,b=c->rdx,d=c->r8,e=c->r9;
     if (!strcasecmp(dll,"xinput9_1_0.dll") && (!strcmp(name,"XInputGetState") || !strcmp(name,"XInputSetState"))) {
+        if (!strcmp(name,"XInputSetState") && (uint32_t)a<4 && b && frostpunk_android_rumble
+                && frostpunk_android_rumble_available && frostpunk_android_rumble_available()) {
+            const uint16_t *motors=win64_pointer(b,4,0);
+            uint16_t left,right; memcpy(&left,motors,2); memcpy(&right,motors+1,2);
+            win64_set_error(0); c->rax=frostpunk_android_rumble(left,right)?0:1167; return 1;
+        }
         /* Native 9.1.0 rejects invalid index/NULL; no controller touches no buffer. */
         if((uint32_t)a<4 && b){win64_set_error(0);c->rax=1167;}else c->rax=160;return 1;
     }
@@ -1646,6 +1654,9 @@ void win64_init(uint64_t image,size_t image_bytes,uint64_t stack,size_t stack_by
            &&strlen(command_line)+sizeof(flag)<sizeof(command_line)&&strlen(full_command_line)+sizeof(flag)<sizeof(full_command_line)){
             strcat(command_line,flag);strcat(full_command_line,flag);
         }
+        char diagnostic[160];
+        snprintf(diagnostic,sizeof(diagnostic),"row=%u driver=%s forced=%d flag=%d",row,driver?driver:"system",forced,strstr(full_command_line,"-disableTessellation")!=NULL);
+        setenv("FP_TESSELLATION_CONTEXT",diagnostic,1);
         fprintf(stderr,"FP_TESSELLATION row=%u driver=%s forced=%d flag=%d\n",row,driver?driver:"system",forced,
                 strstr(full_command_line,"-disableTessellation")!=NULL);
     }

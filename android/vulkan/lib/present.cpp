@@ -1,3 +1,4 @@
+extern "C" void frostpunk_thread_placement_frame(void) __attribute__((weak));
 /* DXGI swap chain of the native device: the engine renders into a private back buffer texture,
  * Present copies it into an Android Vulkan swap chain image of the same size (the Android
  * compositor scales a smaller buffer to the window, as with DXVK).  With "Upscaling" = FSR the
@@ -479,6 +480,7 @@ void Context::present(SwapChainObject* s, uint32_t interval) {
         flush_barriers();
         gpu.submit();
     }
+    if (frostpunk_thread_placement_frame) frostpunk_thread_placement_frame();
     ++frames;
     font_log_frame.store(frames, std::memory_order_relaxed);
     if (frames >= next_pipeline_cache_frame) {

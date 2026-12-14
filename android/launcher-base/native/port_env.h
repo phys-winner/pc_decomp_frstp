@@ -14,6 +14,9 @@
  *                            is then the folder of the archive's few unpacked (compressed) files
  *   PORT_MOUNT_FD_<ID>       that archive's open descriptor, owned by the process
  *   PORT_OPTION_<KEY>        an option of port.json ("1"/"0" for switches)
+ *   PORT_OPTION_SOURCE_<KEY> where that value comes from: "saved" (the player's choice), "default",
+ *                            "default:<detector>" (a defaultWhen rule, e.g. default:hyperos),
+ *                            "default:ram" (defaultMinRamGiB) or "arm64Only" (forced off in 32 bits)
  *   PORT_TURNIP_DRIVER       the player's own Turnip driver (VulkanDriver.java): the library's full
  *                            path, for adrenotools in place of the port's; empty for the port's own
  *   PORT_PANVK_DRIVER        the app-local PanVK library path, empty for the bundled driver

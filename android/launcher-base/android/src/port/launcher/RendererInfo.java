@@ -12,20 +12,30 @@ final class RendererInfo {
     /** A renderer row's texture line: one short message when it supports all of the game's own formats,
      *  else what it supports and lacks of those and of the converter's output formats (formats). */
     static String textures(android.content.Context context, Long caps, java.util.List<String> formats, java.util.List<String> originals) {
-        if (allSupported(caps, originals)) return Texts.t(context, Texts.TEXTURES) + " · " + Texts.t(context, Texts.TEX_ALL_SUPPORTED);
-        return textures(context, caps, formats);
+        return textures(context, caps, formats, originals, false, false);
     }
 
-    static String textures(android.content.Context context, Long caps, java.util.List<String> formats) {
+    static String textures(android.content.Context context, Long caps, java.util.List<String> formats, java.util.List<String> originals,
+                           boolean decodesOriginals, boolean atc) {
+        if (allSupported(caps, originals)) return Texts.t(context, Texts.TEXTURES) + " · " + Texts.t(context, Texts.TEX_ALL_SUPPORTED);
         String label = Texts.t(context, Texts.TEXTURES) + " · ";
         if (formats.isEmpty()) return label + Texts.t(context, Texts.TEX_UNKNOWN_SOURCE);
         if (caps == null) return label + Texts.fmt(context, Texts.TEX_UNCHECKED, String.join(", ", formats));
         java.util.List<String> absent = TextureFormats.missing(caps, formats);
         java.util.List<String> supported = new java.util.ArrayList<>(formats);
         supported.removeAll(absent);
-        String yes = supported.isEmpty() ? "" : Texts.fmt(context, Texts.TEX_SUPPORTED, String.join(", ", supported));
-        String no = absent.isEmpty() ? "" : Texts.fmt(context, Texts.TEX_MISSING, String.join(", ", absent));
-        return label + yes + (yes.isEmpty() || no.isEmpty() ? "" : "\n") + no;
+        java.util.List<String> decoded = new java.util.ArrayList<>(), transcoded = new java.util.ArrayList<>();
+        if (decodesOriginals) for (String name : originals) {
+            if (!absent.remove(name)) continue;
+            int bit = TextureFormats.index(name);
+            (atc && (bit == 4 || bit == 6) ? transcoded : decoded).add(name);
+        }
+        java.util.List<String> lines = new java.util.ArrayList<>();
+        if (!supported.isEmpty()) lines.add(Texts.fmt(context, Texts.TEX_SUPPORTED, String.join(", ", supported)));
+        if (!decoded.isEmpty()) lines.add(Texts.fmt(context, Texts.TEX_DECODED, String.join(", ", decoded)));
+        if (!transcoded.isEmpty()) lines.add(Texts.fmt(context, Texts.TEX_ATC, String.join(", ", transcoded)));
+        if (!absent.isEmpty()) lines.add(Texts.fmt(context, Texts.TEX_MISSING, String.join(", ", absent)));
+        return label + String.join("\n", lines);
     }
 
     /** A custom driver has its own API version. The platform's Vulkan declaration describes stock only. */

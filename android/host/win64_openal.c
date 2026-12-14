@@ -2,6 +2,7 @@
  * patched/executed. Only the30observedC APIs are supported; all other public
  * originalAL/ALC entries stop, so native handles cannot enter the old mixer. */
 #define _GNU_SOURCE
+#include "native_worker.h"
 #include "win64_openal.h"
 #include "win64.h"
 #include "openal_original_entries.h"
@@ -174,7 +175,8 @@ static void reconnect_outputs(void){
         ALCint connected=ALC_TRUE;get_integer(r->native,FP_ALC_CONNECTED,1,&connected);
         if(connected||(r->reopened_ms&&now-r->reopened_ms<1000))continue;
         r->reopened_ms=now;
-        ALCboolean reopened=reopen_device(r->native,NULL,r->attribute_count?r->attributes:NULL);
+        cpu_set_t previous;int placed=fp_native_begin(&previous,"audio-reopen");
+        ALCboolean reopened=reopen_device(r->native,NULL,r->attribute_count?r->attributes:NULL);fp_native_end(&previous,placed);
         if(!reopened)(void)A.alcGetError(r->native); /* the bridge's own attempt is not a guest error */
         fprintf(stderr,"OPENAL_RECONNECT reopened=%d attempt=%u\n",(int)reopened,++r->reconnects);
     }
@@ -211,9 +213,9 @@ int win64_openal_dispatch(CPU*c,uint64_t target){
     case OP_alSourcef:A.alSourcef((ALuint)a,(ALenum)b,c->xmm[2].f32[0]);break;
     case OP_alSourcefv:A.alSourcefv((ALuint)a,(ALenum)b,pointer(d,vector_count((ALenum)b,0)*4,0));break;
     case OP_alSourcei:A.alSourcei((ALuint)a,(ALenum)b,(ALint)d);break;
-    case OP_alcOpenDevice:{ALCdevice*value=A.alcOpenDevice(text(a));if(value){if(*find_device((uintptr_t)value))stop("duplicate native device identity");device_record*r=malloc(sizeof(*r));if(!r)stop("native device registry allocation");*r=(device_record){.native=value,.next=devices};devices=r;if(audio_paused)pause_device(value);if(!reopen_device){void*found=A.alcGetProcAddress(value,"alcReopenDeviceSOFT");memcpy(&reopen_device,&found,sizeof(found));}}c->rax=(uintptr_t)value;break;}
+    case OP_alcOpenDevice:{cpu_set_t previous;int placed=fp_native_begin(&previous,"audio-device");ALCdevice*value=A.alcOpenDevice(text(a));fp_native_end(&previous,placed);if(value){if(*find_device((uintptr_t)value))stop("duplicate native device identity");device_record*r=malloc(sizeof(*r));if(!r)stop("native device registry allocation");*r=(device_record){.native=value,.next=devices};devices=r;if(audio_paused)pause_device(value);if(!reopen_device){void*found=A.alcGetProcAddress(value,"alcReopenDeviceSOFT");memcpy(&reopen_device,&found,sizeof(found));}}c->rax=(uintptr_t)value;break;}
     case OP_alcCloseDevice:{ALCdevice*value=device(a);ALCboolean ok=A.alcCloseDevice(value);if(ok&&value){context_record**slot=&contexts;while(*slot){context_record*r=*slot;if(r->device==value){*slot=r->next;free(r);}else slot=&r->next;}device_record**device_slot=find_device(a),*old=*device_slot;*device_slot=old->next;free(old);}c->rax=(uint8_t)ok;break;}
-    case OP_alcCreateContext:{ALCdevice*value=device(a);const ALCint*attrs=NULL;unsigned count=0;if(b){if(b>UINT64_MAX-256*4)stop("context attribute pointer overflow");unsigned words;for(words=0;words<256;words+=2){ALCint key;memcpy(&key,win64_pointer(b+words*4,4,0),4);if(!key)break;win64_pointer(b+(words+1)*4,4,0);}if(words==256)stop("unterminated context attribute list");attrs=win64_pointer(b,(words+1)*4,0);count=words+1;}ALCcontext*made=A.alcCreateContext(value,attrs);if(made){if(*find_context((uintptr_t)made))stop("duplicate native context identity");context_record*r=malloc(sizeof(*r));if(!r)stop("native context registry allocation");*r=(context_record){.native=made,.device=value,.next=contexts};contexts=r;device_record*owner=*find_device(a);if(owner){owner->attribute_count=count;if(count)memcpy(owner->attributes,attrs,count*sizeof(ALCint));}}c->rax=(uintptr_t)made;break;}
+    case OP_alcCreateContext:{ALCdevice*value=device(a);const ALCint*attrs=NULL;unsigned count=0;if(b){if(b>UINT64_MAX-256*4)stop("context attribute pointer overflow");unsigned words;for(words=0;words<256;words+=2){ALCint key;memcpy(&key,win64_pointer(b+words*4,4,0),4);if(!key)break;win64_pointer(b+(words+1)*4,4,0);}if(words==256)stop("unterminated context attribute list");attrs=win64_pointer(b,(words+1)*4,0);count=words+1;}cpu_set_t previous;int placed=fp_native_begin(&previous,"audio-context");ALCcontext*made=A.alcCreateContext(value,attrs);fp_native_end(&previous,placed);if(made){if(*find_context((uintptr_t)made))stop("duplicate native context identity");context_record*r=malloc(sizeof(*r));if(!r)stop("native context registry allocation");*r=(context_record){.native=made,.device=value,.next=contexts};contexts=r;device_record*owner=*find_device(a);if(owner){owner->attribute_count=count;if(count)memcpy(owner->attributes,attrs,count*sizeof(ALCint));}}c->rax=(uintptr_t)made;break;}
     case OP_alcDestroyContext:{ALCcontext*value=context(a);A.alcDestroyContext(value);if(value){context_record**slot=find_context(a),*old=*slot;*slot=old->next;free(old);}break;}
     case OP_alcMakeContextCurrent:{ALCcontext*value=context(a);ALCboolean ok=A.alcMakeContextCurrent(value);if(ok&&value)hold_sources(*find_context(a));c->rax=(uint8_t)ok;break;}
     case OP_alcProcessContext:A.alcProcessContext(context(a));break;

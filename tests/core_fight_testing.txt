@@ -1,0 +1,25 @@
+Frostpunk CPU fallback: tester notes (no device run performed here)
+
+EN: Restart after changing CPU: fast-core pool fallback. Off retains the legacy debug.fp.pin
+policy. Auto enables a main-thread prime pin, detects 30 corrections in 10 seconds, and
+keeps the fast pool after learning. HyperOS defaults to Auto; saved choices take priority.
+Pool forces selection of online fast cores. VOID_GUEST_CORE_FIGHT=0 overrides force;
+VOID_GUEST_CORE_POOL=1 forces the pool for QA. Inspect native.log with:
+    grep "\[cores\]" native.log
+Check startup option/source, fight learning, pool masks, summary, and the live HUD CPU policy.
+Compare the same save/route in Off, Auto and Pool for at least 120 seconds. Check pause/resume,
+thermal throttling, and a rejected pool (android-fallback). No performance gain is claimed.
+FP runs parallel Win64 threads; its monitor checks the existing main-thread affinity at 100 Hz.
+It does not impose BioShock's serialized guest-lock placement on all parallel guest workers.
+
+RU: После смены режима CPU перезапустите игру. «Выкл.» сохраняет прежнюю политику debug.fp.pin.
+«Авто» закрепляет главный поток за prime-ядром и после 30 коррекций за 10 секунд сохраняет
+пул быстрых ядер до конца процесса. На HyperOS по умолчанию выбран «Авто», но сохранённый
+выбор важнее. «Всегда пул» принудительно выбирает доступные быстрые ядра.
+VOID_GUEST_CORE_FIGHT=0 важнее принудительного пула; VOID_GUEST_CORE_POOL=1 включает пул для QA.
+Команда для native.log:
+    grep "\[cores\]" native.log
+Проверьте режим и источник настройки, обнаружение борьбы, маску пула, сводку и политику CPU
+в HUD. Сравните один сейв и маршрут в трёх режимах не менее 120 секунд. Проверьте сворачивание,
+возврат, троттлинг и отказ пула (android-fallback). Прирост производительности не заявлен.
+FP исполняет Win64-потоки параллельно; проверяется affinity главного потока с частотой 100 Гц.

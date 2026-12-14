@@ -32,6 +32,14 @@ public final class FrostpunkHooks implements PortHooks {
         return failure == null ? null : failure.summary();
     }
 
+    /** Context from the same validated process/session record as the failure reason. */
+    public static String rendererFailureDiagnostics(Context context, String distribution) {
+        Spec spec = Spec.get(context);
+        Spec.Distribution d = distribution != null ? spec.distribution(distribution) : null;
+        RendererFailure failure = RendererFailure.last(context, spec, d != null ? d : spec.distributions.get(0));
+        return failure == null ? "" : failure.diagnostics;
+    }
+
     @Override public void migrate(Context context) {
         if (State.get(context, State.CHOICES, "option.native_vulkan", null) == null) return;
         State.update(context, State.CHOICES, values -> {

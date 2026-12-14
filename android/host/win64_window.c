@@ -1,3 +1,4 @@
+#include "native_worker.h"
 /* One real Android surface, Win64 USER32 records and native input queues.
  * Original callbacks are always static C dispatch, with a guest shadow frame. */
 #define _GNU_SOURCE
@@ -457,6 +458,7 @@ static int input_sequence_backend(const FrostpunkAndroidHost *host) {
         && host->event_sequence;
 }
 static void *pump_main(void *opaque) {
+    fp_native_worker("event-pump", 0);
     const FrostpunkAndroidHost *host=opaque;
     while(!atomic_load(&pump_stop)) {
         /* Bounded wait: if a host wake is ever lost, a pump_events requester

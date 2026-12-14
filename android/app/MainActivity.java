@@ -82,6 +82,9 @@ public final class MainActivity extends NativeActivity {
             if (previous != null) previous.uncaughtException(thread, error);
         });
     }
+    public boolean onNativeRumble(int left, int right) {
+        return controls != null && hasWindowFocus() && controls.rumble(left, right);
+    }
     public void onNativeGamepad(int action,int key,int device,int source,float[] axes) {
         runOnUiThread(() -> {
             if(controls==null)return;

@@ -91,9 +91,11 @@ typedef struct {
 
 /* ---- memory access: a register holds a real 64-bit address ---- */
 static inline uint8_t  rd8 (uint64_t a) { return *(uint8_t  *)(uintptr_t)a; }
-static inline uint16_t rd16(uint64_t a) { return *(uint16_t *)(uintptr_t)a; }
-static inline uint32_t rd32(uint64_t a) { return *(uint32_t *)(uintptr_t)a; }
-static inline uint64_t rd64(uint64_t a) { return *(uint64_t *)(uintptr_t)a; }
+/* Guest x86 loads may be unaligned; memcpy carries alignment 1 to the host
+ * compiler without changing the address or widening the access. */
+static inline uint16_t rd16(uint64_t a) { uint16_t v; memcpy(&v, (const void *)(uintptr_t)a, sizeof v); return v; }
+static inline uint32_t rd32(uint64_t a) { uint32_t v; memcpy(&v, (const void *)(uintptr_t)a, sizeof v); return v; }
+static inline uint64_t rd64(uint64_t a) { uint64_t v; memcpy(&v, (const void *)(uintptr_t)a, sizeof v); return v; }
 static inline void wr8 (uint64_t a, uint8_t  v) { *(uint8_t  *)(uintptr_t)a = v; }
 static inline void wr16(uint64_t a, uint16_t v) { *(uint16_t *)(uintptr_t)a = v; }
 static inline void wr32(uint64_t a, uint32_t v) { *(uint32_t *)(uintptr_t)a = v; }
@@ -720,6 +722,7 @@ void dispatch_jmp(CPU *c, uint64_t target);
  * lifter emits without the generator having to add an include. */
 #include "eh64.h"
 #include "sse_scalar.h"
+#include "instruction_math.h"
 #include "bswap.h"
 
 #endif /* RECOMP_CPU64_H */

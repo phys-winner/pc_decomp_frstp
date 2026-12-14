@@ -1,3 +1,4 @@
+#include "../../host/native_worker.h"
 #include "formats.h"
 #include "pipeline.h"
 #include "stability.h"
@@ -21,6 +22,27 @@ namespace rdvk {
 Vk vk;
 Gpu gpu;
 namespace { uint64_t mono_ns(); }
+
+/* Failure path: fixed storage and atomic counters, no renderer/allocator/queue locks.
+ * Fence status is a best-effort Vulkan query, not an async-signal-safe operation. */
+size_t Gpu::failure_context(char* out, size_t cap) const {
+    size_t pos = size_t(snprintf(out, cap,
+        "RDVK_LOST_CONTEXT tessellation_enabled=%u pipeline_cache_bytes=%llu last_submit=%llu last_submit_attempt=%llu last_completed=%llu memory_MB=%llu query_pools=%llu\n",
+        unsigned(caps.tessellation), (unsigned long long)renderer_cache_bytes.load(std::memory_order_relaxed),
+        (unsigned long long)submitted_.load(std::memory_order_relaxed),
+        (unsigned long long)renderer_submit_attempt.load(std::memory_order_relaxed),
+        (unsigned long long)completed_.load(std::memory_order_relaxed),
+        (unsigned long long)(memory.allocated_bytes() >> 20),
+        (unsigned long long)renderer_query_pools.load(std::memory_order_relaxed)));
+    for (unsigned i = 0; i < FRAMES && pos < cap; ++i) {
+        if (!device || !frames_[i].fence || !vk.vkGetFenceStatus) continue;
+        int status = int(vk.vkGetFenceStatus(device, frames_[i].fence));
+        pos += size_t(snprintf(out + pos, cap - pos,
+            "RDVK_LOST_CONTEXT fence_slot=%u status=%d\n", i, status));
+    }
+    return std::min(pos, cap - 1);
+}
+
 Gpu::~Gpu() { stop_submit_thread(); }
 
 const char* vk_result(VkResult r) {
@@ -47,7 +69,13 @@ void Allocator::init(const VkPhysicalDeviceMemoryProperties& properties, VkDevic
     properties_ = properties;
     granularity_ = std::max<VkDeviceSize>(granularity, 1);
 }
-int Allocator::choose(uint32_t bits, VkMemoryPropertyFlags required, VkMemoryPropertyFlags preferred) const {
+int Allocator::choose(uint32_t bits, VkMemoryPropertyFlags required, VkMemoryPropertyFlags preferred, VkMemoryPropertyFlags avoid) const {
+    if (avoid) {
+        int t = choose(bits & ~[&] { uint32_t m = 0; for (uint32_t i = 0; i < properties_.memoryTypeCount; ++i)
+                                         if (properties_.memoryTypes[i].propertyFlags & avoid) m |= 1u << i; return m; }(),
+                       required, preferred & ~avoid);
+        if (t >= 0) return t;
+    }
     int fallback = -1;
     for (uint32_t i = 0; i < properties_.memoryTypeCount; ++i) {
         if (!(bits & (1u << i))) continue;
@@ -59,7 +87,8 @@ int Allocator::choose(uint32_t bits, VkMemoryPropertyFlags required, VkMemoryPro
     return fallback;
 }
 Allocation Allocator::allocate(const VkMemoryRequirements& req, VkMemoryPropertyFlags required, VkMemoryPropertyFlags preferred, bool dedicated, MemoryKind kind) {
-    int type = choose(req.memoryTypeBits, required, preferred | required);
+    bool staging_kind = kind == MemoryKind::StagingBuffer || kind == MemoryKind::StagingTexture;
+    int type = choose(req.memoryTypeBits, required, preferred | required, staging_kind ? staging_avoid_ : 0);
     if (type < 0) stop("no memory type for bits=0x%x required=0x%x", req.memoryTypeBits, required);
     bool host = properties_.memoryTypes[type].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
     constexpr VkDeviceSize BLOCK = 64ull << 20;
@@ -424,6 +453,8 @@ static bool hidden_extension(const std::string& hidden, const char* name) {
 }
 
 bool Gpu::init() {
+    FpNativeScope driver_workers("vulkan-driver");
+    renderer_context_startup();
     const std::string loader_cap = property("debug.fp.rdvk_loader_cap");
     const std::string device_cap = property("debug.fp.rdvk_device_cap");
     const std::string hide_ext = property("debug.fp.rdvk_hide_ext");
@@ -524,6 +555,10 @@ bool Gpu::init() {
     caps.timestamp_period = limits.timestampPeriod;
     caps.max_anisotropy = limits.maxSamplerAnisotropy;
     snprintf(caps.name, sizeof(caps.name), "%s", props.properties.deviceName);
+    size_t context_pos = strlen(renderer_start_context);
+    snprintf(renderer_start_context + context_pos, 2048 - context_pos,
+        "RDVK_LOST_CONTEXT gpu=%s driverID=%u driverInfo=%s driverVersion=%u apiVersion=%u\n",
+        caps.name, unsigned(driver.driverID), driver.driverInfo, props.properties.driverVersion, props.properties.apiVersion);
     VkPhysicalDeviceExtendedDynamicState3FeaturesEXT eds3{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT};
     VkPhysicalDeviceRobustness2FeaturesEXT robust2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT};
     VkPhysicalDeviceDepthClipEnableFeaturesEXT clip{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_ENABLE_FEATURES_EXT};
@@ -841,6 +876,19 @@ bool Gpu::init() {
     vk.vkGetDeviceQueue(device, family, 0, &queue);
     vk.vkGetPhysicalDeviceMemoryProperties(physical, &memory_properties);
     memory.init(memory_properties, limits.bufferImageGranularity);
+    for (uint32_t i = 0; i < memory_properties.memoryTypeCount; ++i)
+        log("RDVK_MEMORY_TYPE index=%u heap=%u flags=0x%x heap_flags=0x%x heap_mb=%llu", i, memory_properties.memoryTypes[i].heapIndex,
+            unsigned(memory_properties.memoryTypes[i].propertyFlags), unsigned(memory_properties.memoryHeaps[memory_properties.memoryTypes[i].heapIndex].flags),
+            (unsigned long long)(memory_properties.memoryHeaps[memory_properties.memoryTypes[i].heapIndex].size >> 20));
+    {
+        /* PanVK on the Mali kbase kernel (Lenovo TB375FC): a GPU transfer write into a HOST_CACHED staging buffer (the
+           save-game photo readback) raises a CSF GPU_SHAREABILITY_FAULT (exception 0x88) and loses the device.
+           Staging memory there uses an uncached coherent type. debug.fp.rdvk_staging_cached=1 restores cached, 0 forces uncached. */
+        std::string v = property("debug.fp.rdvk_staging_cached");
+        bool cached = v.empty() ? caps.driver_id != VK_DRIVER_ID_MESA_PANVK : v != "0";
+        memory.set_staging_avoid(cached ? 0 : VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+        log("RDVK_STAGING_MEMORY cached=%d reason=%s", cached ? 1 : 0, v.empty() ? "default" : "property");
+    }
     stream.init(VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
                 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, 8ull << 20,
                 std::max<VkDeviceSize>({caps.min_uniform_offset, caps.min_storage_offset, 16}));
@@ -1186,6 +1234,7 @@ void Gpu::submit_now(Submission& job) {
     if (trace_submissions_)
         log("RDVK_SUBMIT begin serial=%llu upload=%d present=%d", (unsigned long long)job.serial, job.count > 1, bool(job.present));
     uint64_t t0 = mono_ns();
+    renderer_submit_attempt.store(job.serial, std::memory_order_relaxed);
     vk_check(vk.vkQueueSubmit(queue, 1, &info, job.fence), "vkQueueSubmit");
     uint64_t t1 = mono_ns();
     ++sync.submits; sync.submit_ns += t1 - t0;
@@ -1200,6 +1249,7 @@ void Gpu::submit_now(Submission& job) {
 }
 
 void Gpu::submit_loop() {
+    fp_native_worker("vulkan-submit", 0);
     pthread_setname_np(pthread_self(), "rdvk-queue");
     std::unique_lock lock(submissions_mutex_);
     for (;;) {

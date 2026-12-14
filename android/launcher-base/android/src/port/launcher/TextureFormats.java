@@ -25,7 +25,7 @@ final class TextureFormats {
         }
     }
 
-    static long gles(int[] compressed) {
+    static long gles(int[] compressed, String extensions) {
         long mask = 0;
         for (int format : compressed) {
             for (int i = 0; i < GL.length; i++) if (GL[i] == format) mask |= 1L << i;
@@ -33,6 +33,13 @@ final class TextureFormats {
                 if (format == 0x93b0 + i) mask |= 1L << (GL.length + 2*i);
                 if (format == 0x93d0 + i) mask |= 1L << (GL.length + 2*i + 1);
             }
+        }
+        String names = " " + extensions + " ";
+        if (!names.contains(" GL_EXT_texture_compression_s3tc ")) {
+            if (!names.contains(" GL_EXT_texture_compression_dxt1 ") &&
+                !names.contains(" GL_ANGLE_texture_compression_dxt1 ")) mask &= ~0x05L;
+            if (!names.contains(" GL_ANGLE_texture_compression_dxt3 ")) mask &= ~0x10L;
+            if (!names.contains(" GL_ANGLE_texture_compression_dxt5 ")) mask &= ~0x40L;
         }
         return mask;
     }
@@ -47,6 +54,11 @@ final class TextureFormats {
         case "DXT5_SRGB": return 7;
         default: return NAMES.indexOf(name);
         }
+    }
+
+    static boolean cacheFormat(String name, boolean allowAstc) {
+        int bit = index(name);
+        return bit >= 16 && (bit < GL.length || allowAstc);
     }
 
     /** A null mask means that this driver has no usable report. Zero is a measured result. */

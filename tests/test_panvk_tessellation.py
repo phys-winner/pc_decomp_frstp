@@ -16,9 +16,11 @@ class PanvkTessellation(unittest.TestCase):
         end = source.index('    image_base=image;', marker)
         block = source[start:end]
         harness = r'''
+#define _POSIX_C_SOURCE 200809L
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #define PROP_VALUE_MAX 92
 static const char *driver, *property;

@@ -1,3 +1,4 @@
+#include "../../host/native_worker.h"
 #include "pipeline.h"
 #include <algorithm>
 #include <cstdio>
@@ -68,6 +69,7 @@ void pipeline_cache_init() {
         info.initialDataSize = 0; info.pInitialData = nullptr;
         vk_check(vk.vkCreatePipelineCache(gpu.device, &info, nullptr, &cache), "vkCreatePipelineCache");
     }
+    renderer_cache_bytes = info.initialDataSize;
     log("RDVK_PIPELINE_CACHE loaded_bytes=%zu", data.size());
 }
 
@@ -100,6 +102,7 @@ bool pipeline_cache_save_async(const char* reason) {
     const char* why = reason ? reason : "frame";
     try {
         std::thread([why] {
+            fp_native_worker("pipeline-cache", 1);
             try { pipeline_cache_save(why); } catch (...) {}
             cache_save_running.store(false, std::memory_order_release);
         }).detach();

@@ -43,8 +43,15 @@ public interface PortHooks {
     /** Stores the player's renderer where the game reads it. */
     default void setRenderer(Context context, String mode) { }
 
+    /** Optional title/subtitle pair for BioShock 2's Auto row. Null keeps the usual labels.
+     *  gpu is the launcher's GL_RENDERER; do not load a driver or perform another EGL probe. */
+    default String[] rendererLabels(Context context, String mode, String gpu) { return null; }
+
     /** A known rendering issue on the currently detected device or driver. */
     default String rendererWarning(Context context, String mode, String gpu, String driver) { return null; }
+
+    /** The renderer can decode original textures whose formats are absent from its driver. */
+    default boolean decodesOriginalTextures(String mode) { return false; }
 
     /** A known issue that prevents this renderer from starting; null permits the normal checks.
      *  Uses the already detected device/driver. Must not load a driver or scan files on the UI thread. */

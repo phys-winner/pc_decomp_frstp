@@ -8,6 +8,7 @@
 #include <utility>
 #include <sys/system_properties.h>
 #include "rdvk.h"
+#include "device.h"
 #include "pipeline.h"
 #include "shaderlib_device.h"
 #include "stability.h"
@@ -18,6 +19,10 @@
 
 namespace rdvk {
 const rdvk_host* host = nullptr;
+char renderer_start_context[2048];
+std::atomic<uint64_t> renderer_cache_bytes{0}, renderer_submit_attempt{0};
+std::atomic<uint64_t> renderer_query_pools{0};
+static std::atomic<uint64_t> diagnostic_presents{0}, diagnostic_present_ns{0};
 
 namespace {
 char gpu_note[256];   /* the last "RDVK_GPU ..." line: why Gpu::init refused this driver */
@@ -56,12 +61,36 @@ void log(const char* format, ...) {
     va_start(args, format);
     vsnprintf(line, sizeof(line), format, args);
     va_end(args);
-    if (device_lost) pipeline_cache_drop_device_lost();
     /* Written first, with open/write/close only: the game ends right after, and the crash watcher
        (GameWatchActivity) then opens the launcher, which offers the next renderer. */
     int recorded = port_renderer_failed(line, device_lost ? 1 : 0);
     char note[PORT_RENDERER_FAILURE_REASON_MAX + 96];
     snprintf(note, sizeof(note), "RDVK_RENDERER_FAILURE kind=%s recorded=%d %s", device_lost ? "lost" : "start", recorded, line);
+    char context[3072];
+    size_t used = size_t(snprintf(context, sizeof(context), "%s", renderer_start_context));
+    used += gpu.failure_context(context + used, sizeof(context) - used);
+    uint64_t last = diagnostic_present_ns.load(std::memory_order_relaxed);
+    used += size_t(snprintf(context + used, sizeof(context) - used,
+        "RDVK_LOST_CONTEXT frames_presented=%llu ms_since_last_present=%lld\n",
+        (unsigned long long)diagnostic_presents.load(std::memory_order_relaxed),
+        last ? (long long)((port_renderer_failure_uptime() - last) / 1000000) : -1LL));
+    /* Keep the appendix below the launcher's 4096-byte record limit. No log callback/locks. */
+    if (recorded == 0) {
+        int fd = open(port_renderer_failure_global.path, O_WRONLY | O_APPEND | O_CLOEXEC);
+        if (fd >= 0) {
+            size_t done = 0;
+            while (done < used) {
+                ssize_t n = write(fd, context + done, used - done);
+                if (n > 0) done += size_t(n);
+                else if (n < 0 && errno == EINTR) continue;
+                else break;
+            }
+            close(fd);
+        }
+    }
+    write(STDERR_FILENO, context, used);
+    /* Persist diagnostics before existing cache cleanup, which can wait for its saver thread. */
+    if (device_lost) pipeline_cache_drop_device_lost();
     if (host && host->log) host->log(note);
     fprintf(stderr, "STOP rdvk %s\n", line);
     fflush(stderr);
@@ -69,7 +98,17 @@ void log(const char* format, ...) {
     _Exit(73);
 }
 
-void renderer_presented() { port_renderer_presented(); }
+void renderer_context_startup() {
+    const auto env = [](const char* key) { const char* v = getenv(key); return v ? v : "unset"; };
+    snprintf(renderer_start_context, 2048, "RDVK_LOST_CONTEXT tessellation=%.160s requested=%.64s active=%.32s TU_DEBUG=%.256s\n",
+        env("FP_TESSELLATION_CONTEXT"), env("FROSTPUNK_VULKAN_DRIVER_REQUESTED"), env("FROSTPUNK_VULKAN_DRIVER"), env("TU_DEBUG"));
+}
+
+void renderer_presented() {
+    diagnostic_presents.fetch_add(1, std::memory_order_relaxed);
+    diagnostic_present_ns.store(port_renderer_failure_uptime(), std::memory_order_relaxed);
+    port_renderer_presented();
+}
 
 bool renderer_has_presented() { return __atomic_load_n(&port_renderer_failure_global.presented_ns, __ATOMIC_RELAXED) != 0; }
 
@@ -89,6 +128,7 @@ void renderer_qa_frame() {
 /* Normal thread (the runtime's constructor): the record's path and renderer, the QA switch. */
 static void renderer_failure_setup() {
     port_renderer_failure_init();
+    renderer_context_startup();
     std::string qa = property("debug.fp.renderer_fail");
     const char* renderer = port_renderer_failure_global.renderer;
     snprintf(qa_value, sizeof(qa_value), "%s", qa.c_str());

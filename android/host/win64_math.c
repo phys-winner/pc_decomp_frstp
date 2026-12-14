@@ -5,6 +5,11 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+/* MXCSR/FPCR changes and status capture are observable parts of this ABI.
+ * Do not move narrowing or other FP operations past the environment restore. */
+#if defined(__clang__)
+#pragma STDC FENV_ACCESS ON
+#endif
 #include "win64_math.h"
 #include "win64_stdio.h"
 #include <stdio.h>
@@ -15,6 +20,15 @@
 #if defined(_M_X64) || defined(__x86_64__)
 #include <xmmintrin.h>
 #include <emmintrin.h>
+#endif
+#if defined(_M_X64) || defined(__x86_64__)
+/* Intrinsic narrowing can be scheduled past _mm_setcsr even with FENV_ACCESS.
+ * Pin the operation before status capture and native-control restoration. */
+static float native_narrow64(double value){
+    float result;
+    __asm__ volatile("cvtsd2ss %1,%0":"=x"(result):"x"(value):"memory");
+    return result;
+}
 #endif
 extern uint64_t win64_math_error_handler(void);
 static int default_matherr_verified;
@@ -167,7 +181,7 @@ static uint32_t finite_exp2f_normal(uint32_t input,unsigned rounding){
     unsigned control=_mm_getcsr();_mm_setcsr(0x1f80u);
     double(*volatile fn)(double)=exp2;wide=fn(x);
     unsigned status=_mm_getcsr()&63u;_mm_setcsr(0x1f80u|(rounding<<13)|status);
-    output=_mm_cvtss_f32(_mm_cvtsd_ss(_mm_setzero_ps(),_mm_set_sd(wide)));
+    output=native_narrow64(wide);
     raised=_mm_getcsr()&63u;_mm_setcsr(control);
 #endif
     errno=saved_errno;memcpy(&result,&output,4);
@@ -275,7 +289,7 @@ static void pow_domain_stop(CPU *c,const char *why) {
         (unsigned long long)c->xmm[0].u64[0],(unsigned long long)c->xmm[1].u64[0],c->mxcsr,
         (unsigned long long)c->rip,(unsigned long long)c->rsp);stop(why);
 }
-static uint64_t finite_power64(CPU *c,uint64_t bits,uint64_t power,unsigned rounding) {
+static uint64_t finite_power64(CPU *c,uint64_t bits,uint64_t power,unsigned rounding,int *fallback) {
     int saved_errno=errno;uint64_t result;unsigned raised;
 #if defined(__aarch64__)
     uint64_t control,status,native_raised;
@@ -295,7 +309,7 @@ static uint64_t finite_power64(CPU *c,uint64_t bits,uint64_t power,unsigned roun
 #endif
     errno=saved_errno;
     if(raised||result<UINT64_C(0x0010000000000000)||result>=UINT64_C(0x7ff0000000000000)){
-        portable_math_call(c,"pow");return c->xmm[0].u64[0];
+        *fallback=1;portable_math_call(c,"pow");return c->xmm[0].u64[0];
     }
     return result;
 }
@@ -317,7 +331,11 @@ static int pow_call(CPU *c,const char *name) {
     else {
         flags=32;
         if(flags&~((c->mxcsr>>7)&63u))pow_domain_stop(c,"unmasked guest floating-point exception is unsupported");
-        result=finite_power64(c,x,y,(c->mxcsr>>13)&3u);
+        int fallback=0;
+        result=finite_power64(c,x,y,(c->mxcsr>>13)&3u,&fallback);
+        /* The fallback already supplies value, errno and sticky status, including
+         * UCRT quiet range clamps. Do not add the normal-path precision flag. */
+        if(fallback)return 1;
     }
     c->mxcsr|=flags;c->xmm[0].u64[0]=result;return 1;
 }
@@ -467,7 +485,7 @@ static uint32_t finite_expf(uint32_t bits,unsigned rounding){
     raised=(unsigned)native_raised&15u;
 #else
     unsigned status=_mm_getcsr()&63u;_mm_setcsr(0x1f80u|(rounding<<13)|status);
-    result=_mm_cvtss_f32(_mm_cvtsd_ss(_mm_setzero_ps(),_mm_set_sd(wide)));
+    result=native_narrow64(wide);
     raised=_mm_getcsr()&31u;_mm_setcsr(control);
 #endif
     errno=saved_errno;memcpy(&bits,&result,4);
@@ -600,7 +618,7 @@ static uint32_t finite_trig(uint32_t bits,int cosine,unsigned rounding,unsigned 
     if(cosine==2){
         double(*volatile fn)(double)=tan;double wide=fn((double)input);
         unsigned status=_mm_getcsr()&63u;_mm_setcsr(0x1f80u|(rounding<<13)|status);
-        result=_mm_cvtss_f32(_mm_cvtsd_ss(_mm_setzero_ps(),_mm_set_sd(wide)));
+        result=native_narrow64(wide);
     }else if(small){
         volatile double x=(double)input;
         double(*volatile fused)(double,double,double)=fma;
@@ -687,7 +705,7 @@ static uint32_t finite_angles(uint32_t ybits,uint32_t xbits,unsigned kind,unsign
     else if(kind){double(*volatile fn)(double)=asin;wide=fn(y);}
     else{double(*volatile fn)(double,double)=atan2;wide=fn(y,x);}
     unsigned status=_mm_getcsr()&63u;_mm_setcsr(0x1f80u|(rounding<<13)|status);
-    output=_mm_cvtss_f32(_mm_cvtsd_ss(_mm_setzero_ps(),_mm_set_sd(wide)));
+    output=native_narrow64(wide);
     raised=_mm_getcsr()&63u;_mm_setcsr(control);
 #endif
     errno=saved_errno;memcpy(&result,&output,4);
@@ -735,7 +753,8 @@ static int angles_call(CPU *c,const char *name){
             int difference=angle_exponent(ay)-angle_exponent(ax);
             if(difference>26){result=sign|UINT32_C(0x3fc90fdb);flags|=32;}
             else if((x>>31)&&difference < -26){result=sign|UINT32_C(0x40490fdb);flags|=32;}
-            else if(!(x>>31)&&difference < -13){
+            else if(!(x>>31)&&(difference < -13||(difference==-13&&
+                (angle_double(ay)&UINT64_C(0xfffffffffffff))<(angle_double(ax)&UINT64_C(0xfffffffffffff))))){
                 if(difference < -125)return portable_math_call(c,name);
                 result=finite_angles(y,x,2,rounding,&flags);
             }else result=finite_angles(y,x,0,rounding,&flags);
@@ -767,7 +786,7 @@ static uint32_t finite_acosf_candidate(uint32_t input,unsigned rounding){
     unsigned control=_mm_getcsr();_mm_setcsr(0x1f80u);
     double(*volatile fn)(double)=acos;wide=fn(x);
     unsigned status=_mm_getcsr()&63u;_mm_setcsr(0x1f80u|(rounding<<13)|status);
-    output=_mm_cvtss_f32(_mm_cvtsd_ss(_mm_setzero_ps(),_mm_set_sd(wide)));
+    output=native_narrow64(wide);
     raised=_mm_getcsr()&63u;_mm_setcsr(control);
 #endif
     errno=saved_errno;memcpy(&result,&output,4);
@@ -818,7 +837,7 @@ static uint32_t finite_atanf_normal(uint32_t input,unsigned rounding){
     unsigned control=_mm_getcsr();_mm_setcsr(0x1f80u);
     double(*volatile fn)(double)=atan;wide=fn(x);
     unsigned status=_mm_getcsr()&63u;_mm_setcsr(0x1f80u|(rounding<<13)|status);
-    output=_mm_cvtss_f32(_mm_cvtsd_ss(_mm_setzero_ps(),_mm_set_sd(wide)));
+    output=native_narrow64(wide);
     raised=_mm_getcsr()&63u;_mm_setcsr(control);
 #endif
     errno=saved_errno;memcpy(&result,&output,4);

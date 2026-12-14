@@ -46,12 +46,15 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
+#include "guest_ranges.h"
+
 #define ORIGINAL_BASE UINT64_C(0x140000000)
 #define ORIGINAL_ENTRY UINT64_C(0x144506310)
 #define MAX_IMAGE (256u * 1024u * 1024u)
 #define STACK_BYTES (2u * 1024u * 1024u)
 #define TEB_BYTES 0x2000u
 
+_Static_assert(MAX_IMAGE==0x10000000u,"update early main image reservation");
 int64_t g_image_delta;
 extern uint64_t es3_eh_image_base;
 extern void frostpunk_call_next_test(CPU *c);
@@ -615,9 +618,9 @@ int frostpunk_process_main(int argc,char **argv,PFN_vkGetInstanceProcAddr suppli
     if (fread(bytes,1,(size_t)length,f)!=(size_t)length || ferror(f)) stop("read original PE"); fclose(f);
     pe_t pe; const char *error=parse_pe(bytes,(size_t)length,&pe); if (error) stop("PE validation: %s",error);
     if (pe.base!=ORIGINAL_BASE || pe.base+pe.entry!=ORIGINAL_ENTRY) stop("unexpected PE image base or entry");
-    unsigned char *image=mmap((void *)(uintptr_t)pe.base,pe.image_size,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
-    if (image==MAP_FAILED) stop("image mmap errno=%d",errno);
-    if ((uint64_t)(uintptr_t)image!=pe.base) { munmap(image,pe.image_size); stop("preferred image base occupied"); }
+    char mapping_error[8192];
+    unsigned char *image=fp_claim_guest_range(pe.base,pe.image_size,mapping_error,sizeof(mapping_error));
+    if (image==MAP_FAILED) stop("preferred image base occupied or mapping failed: %s",mapping_error);
     memcpy(image,bytes,pe.headers);
     for (unsigned i=0;i<pe.sections;++i) {
         const unsigned char *s=bytes+pe.section_table+i*40;

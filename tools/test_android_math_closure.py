@@ -2,7 +2,6 @@
 import argparse
 import hashlib
 import json
-import math
 import random
 import re
 import struct
@@ -74,28 +73,7 @@ def main():
                 key=str((category,after&~csr,error));patterns.setdefault(key,[hex(x),hex(csr),hex(result),hex(aux)])
             print(name,json.dumps(patterns))
         return
-    # UCRT's lgamma reflection loses accuracy next to negative integer poles.
-    # CPython's independent Lanczos implementation supplies the real-valued reference there.
-    for index,row in enumerate(rows):
-        kind,csr,bits,aux,result,output,after,error=row
-        if kind in [26,27]:
-            value=struct.unpack('<d',struct.pack('<Q',bits))[0]
-            rows[index]=(kind,csr,bits,aux,dbits(math.sin(value) if kind==26 else math.cos(value)),output,after,error)
-            continue
-        if kind<14 or kind>16:continue
-        wide=kind in WIDE;fmt='<d' if wide else '<f';integer='<Q' if wide else '<I'
-        value=struct.unpack(fmt,struct.pack(integer,bits))[0]
-        if math.isnan(value):continue
-        if csr&64 and abs(value)<(2**-1022 if wide else 2**-126):value=math.copysign(0,value)
-        error=1379
-        try:reference=math.lgamma(value)
-        except (ValueError,OverflowError):reference=math.inf;error=34
-        if not wide:
-            try:result=fbits(reference)
-            except OverflowError:result=0x7f800000;error=34
-        else:result=dbits(reference)
-        if math.isinf(reference) and math.isfinite(value):error=34
-        rows[index]=(kind,csr,bits,aux,result,output,after,error)
+    # Preserve every result, errno and sticky flag from the real UCRT oracle.
     reference_cases=out/'reference-cases.bin';reference_cases.write_bytes(b''.join(ROW.pack(*row) for row in rows))
     imports=set()
     for path in [ROOT/'generated/startup/recomp_imports.c',*(ROOT/'generated/dependencies').rglob('recomp_imports.c')]:
@@ -114,7 +92,7 @@ def main():
         result['imports']=sorted(imports)
         sources=[ROOT/'android/host/win64_math.c',*(ROOT/'android/host').glob('win64_math*.inc'),ROOT/'tests/win64_math_closure_fixture.c',ROOT/'tests/win64_math_closure_oracle.c',Path(__file__).resolve()]
         result['source_sha256']={str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest() for p in sources}
-        result['reference']='Windows UCRT; CPython mathematical reference for gamma and double sin/cos. Transcendentals: 4 ULP; gamma: 4e-14 double / 4e-7 float relative-or-absolute. Incidental status-flag differences are recorded.'
+        result['reference']='Windows UCRT (unmodified results, errno and status); fixture tolerances remain separately reported.'
         (out/'result.json').write_text(json.dumps(result,indent=2)+'\n')
         print(data.decode())
     finally:

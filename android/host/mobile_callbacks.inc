@@ -2818,8 +2818,8 @@ static void fp_callback_1410485A0(CPU *c)
     wr32((c->rcx + 0x3D8ull), (uint32_t)(0x3F800000u));          /* 0001410485B9: mov dword ptr [rcx + 0x3d8], 0x3f800000 */
     wr32((c->rcx + 0x3DCull), (uint32_t)(0x3F800000u));          /* 0001410485C3: mov dword ptr [rcx + 0x3dc], 0x3f800000 */
     c->xmm[1] = rdxm((c->rcx + 0x3D0ull));                       /* 0001410485CD: movups xmm1, xmmword ptr [rcx + 0x3d0] */
-    c->xmm[0].f32[0] = (float)(int64_t)(c->r8);                  /* 0001410485D4: cvtsi2ss xmm0, r8 */
-    c->xmm[2].f32[0] = (float)(int64_t)(c->rax);                 /* 0001410485D9: cvtsi2ss xmm2, rax */
+    c->xmm[0].f32[0] = frostpunk_cvt_to_float(c, (int64_t)(c->r8)); /* 0001410485D4: cvtsi2ss xmm0, r8 */
+    c->xmm[2].f32[0] = frostpunk_cvt_to_float(c, (int64_t)(c->rax)); /* 0001410485D9: cvtsi2ss xmm2, rax */
     SET32(c->rax, 0x1u);                                         /* 0001410485DE: mov eax, 1 */
     c->xmm[1].f32[0] = c->xmm[0].f32[0];                         /* 0001410485E3: movss xmm1, xmm0 */
     { XMM _d = c->xmm[1], _s = c->xmm[1]; c->xmm[1].u32[0] = _d.u32[1]; c->xmm[1].u32[1] = _d.u32[0]; c->xmm[1].u32[2] = _s.u32[2]; c->xmm[1].u32[3] = _s.u32[3]; } /* 0001410485E7: shufps xmm1, xmm1, 0xe1 */
@@ -2845,11 +2845,11 @@ static void fp_callback_141048620(CPU *c)
     wr32((c->rcx + 0x470ull), (uint32_t)(R32(c->r8)));           /* 00014104862F: mov dword ptr [rcx + 0x470], r8d */
     { XMM _s = c->xmm[2]; c->xmm[2].u64[0] ^= _s.u64[0]; c->xmm[2].u64[1] ^= _s.u64[1]; } /* 000141048636: xorps xmm2, xmm2 */
     wr32((c->rcx + 0x3D8ull), (uint32_t)(0x3F800000u));          /* 000141048639: mov dword ptr [rcx + 0x3d8], 0x3f800000 */
-    c->xmm[0].f32[0] = (float)(int64_t)(c->rax);                 /* 000141048643: cvtsi2ss xmm0, rax */
+    c->xmm[0].f32[0] = frostpunk_cvt_to_float(c, (int64_t)(c->rax)); /* 000141048643: cvtsi2ss xmm0, rax */
     wr32((c->rcx + 0x3DCull), (uint32_t)(0x3F800000u));          /* 000141048648: mov dword ptr [rcx + 0x3dc], 0x3f800000 */
     SET32(c->rax, 0x1u);                                         /* 000141048652: mov eax, 1 */
     c->xmm[1] = rdxm((c->rcx + 0x3D0ull));                       /* 000141048657: movups xmm1, xmmword ptr [rcx + 0x3d0] */
-    c->xmm[2].f32[0] = (float)(int64_t)(c->r8);                  /* 00014104865E: cvtsi2ss xmm2, r8 */
+    c->xmm[2].f32[0] = frostpunk_cvt_to_float(c, (int64_t)(c->r8)); /* 00014104865E: cvtsi2ss xmm2, r8 */
     c->xmm[1].f32[0] = c->xmm[0].f32[0];                         /* 000141048663: movss xmm1, xmm0 */
     { XMM _d = c->xmm[1], _s = c->xmm[1]; c->xmm[1].u32[0] = _d.u32[1]; c->xmm[1].u32[1] = _d.u32[0]; c->xmm[1].u32[2] = _s.u32[2]; c->xmm[1].u32[3] = _s.u32[3]; } /* 000141048667: shufps xmm1, xmm1, 0xe1 */
     c->xmm[1].f32[0] = c->xmm[2].f32[0];                         /* 00014104866B: movss xmm1, xmm2 */

@@ -38,7 +38,7 @@ SOURCES = ROOT / "android/src/port/launcher"
 TEMPLATE_PACKAGE = "port.launcher"
 PROBE_SOURCE = ROOT / "native/vulkan_probe.c"
 PROBE_LIBRARY = "libportprobe.so"
-LANGUAGES = ("en", "ru", "de", "pl")
+LANGUAGES = ("en", "ru", "de", "pl", "fr", "it", "es", "cs")
 KINDS = ("gles", "vulkan", "turnip", "panvk")
 PROBES = ("dxvk", "version")   # what the driver check asks of a Vulkan mode (Renderers.java)
 BC_FORMATS = set("DXT1 DXT2 DXT3 DXT4 DXT5 DXT1_SRGB DXT3_SRGB DXT5_SRGB BC1_RGB BC1_RGBA BC2 BC3 BC4 BC4_SNORM BC5 BC5_SNORM BC6H_UFLOAT BC6H_SFLOAT BC7".split())
@@ -47,14 +47,13 @@ ETC_FORMATS = {"ETC2_RGB", "ETC2_RGB_A1", "ETC2_RGBA", "EAC_R11", "EAC_R11_SNORM
 ETC_FORMATS.update(f"{name}_SRGB" for name in ("ETC2_RGB", "ETC2_RGB_A1", "ETC2_RGBA"))
 ASTC_FORMATS = {f"ASTC_{size}{suffix}" for size in "4x4 5x4 5x5 6x5 6x6 8x5 8x6 8x8 10x5 10x6 10x8 10x10 12x10 12x12".split()
                 for suffix in ("", "_SRGB")}
-# An ASTC conversion may write one- and two-channel data (BC4, BC5 and their signed forms) as EAC
-# R11 / RG11: ASTC has no signed formats (Prey's normal maps are BC5_SNORM). astcFormats then names
-# those EAC formats too, so the offer requires what the cache really holds.
-EAC_FORMATS = {"EAC_R11", "EAC_R11_SNORM", "EAC_RG11", "EAC_RG11_SNORM"}
 OPTION_TYPES = ("bool", "choice", "text")
+# Device detectors of an option's "defaultWhen" (Launch.detector, public API only).
+OPTION_DETECTORS = ("hyperos",)
 FPS_COUNTER = {
     "key": "fps_counter", "type": "bool", "default": "0",
-    "title": {"en": "FPS counter", "ru": "Счётчик FPS", "de": "FPS-Zähler", "pl": "Licznik FPS"},
+    "title": {"en": "FPS counter", "ru": "Счётчик FPS", "de": "FPS-Zähler", "pl": "Licznik FPS",
+              "fr": "Compteur d’images/s", "it": "Contatore FPS", "es": "Contador de FPS", "cs": "Počítadlo FPS"},
 }
 ANDROID = "http://schemas.android.com/apk/res/android"
 
@@ -113,7 +112,7 @@ def validate(spec):
     need(package == "" or re.fullmatch(r"[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+", package), "app.javaPackage must be a Java package")
     renderers = spec.get("renderers") or {}
     textures = spec.get("textures") or {}
-    for key, allowed in (("formats", BC_FORMATS), ("etc2Formats", ETC_FORMATS), ("astcFormats", ASTC_FORMATS | EAC_FORMATS)):
+    for key, allowed in (("formats", BC_FORMATS), ("etc2Formats", ETC_FORMATS), ("astcFormats", ASTC_FORMATS | ETC_FORMATS)):
         if key in textures:
             values = textures[key]
             need(isinstance(values, list) and all(isinstance(v, str) and v in allowed for v in values),
@@ -250,6 +249,21 @@ def validate(spec):
              f"option {o.get('key')}: defaultMinRamGiB requires a bool option")
         need(type(o.get("arm64Only", False)) is bool,
              f"option {o.get('key')}: arm64Only must be a boolean")
+        if "defaultWhen" in o:
+            rules = o["defaultWhen"]
+            need(isinstance(rules, list) and rules, f"option {o.get('key')}: defaultWhen must be a non-empty array")
+            kind = o.get("type", "bool")
+            need(kind in ("bool", "choice"), f"option {o.get('key')}: defaultWhen is for bool and choice options")
+            values = ("0", "1") if kind == "bool" else tuple(c.get("value") for c in (o.get("choices") or []) if isinstance(c, dict))
+            for rule in rules if isinstance(rules, list) else []:
+                need(isinstance(rule, dict) and set(rule) == {"os", "value"},
+                     f"option {o.get('key')}: a defaultWhen rule is {{\"os\": <detector>, \"value\": <value>}}")
+                if not isinstance(rule, dict):
+                    continue
+                need(rule.get("os") in OPTION_DETECTORS,
+                     f"option {o.get('key')}: defaultWhen detector must be one of {', '.join(OPTION_DETECTORS)}")
+                need(isinstance(rule.get("value"), str) and rule.get("value") in values,
+                     f"option {o.get('key')}: defaultWhen value {rule.get('value')!r} is not a value of the option")
         for only in o.get("only", []):
             need(only in ids, f"option {o.get('key')}: unknown distribution {only}")
         if o.get("type") == "choice":

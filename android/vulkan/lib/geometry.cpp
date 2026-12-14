@@ -1,3 +1,4 @@
+#include "../../host/native_worker.h"
 /* Mobile geometry on the native Vulkan device.
  *
  * The same module as android/dxvk/mobile_geometry.inc (the D3D11/DXVK path): static index and
@@ -231,6 +232,7 @@ std::vector<uint32_t> simplify(const Job& job) {
     return result;
 }
 void worker_main() {
+    fp_native_worker("geometry", 0);
     pthread_setname_np(pthread_self(), "fp-geometry");
     setpriority(PRIO_PROCESS, gettid(), 10);       /* never competes with the game's own threads */
     for (;;) {

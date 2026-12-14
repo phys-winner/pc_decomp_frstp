@@ -24,7 +24,7 @@ final class Spec {
     static final String ASSET = "launcher/port.json", BUILD_ASSET = "launcher/build.json";
 
     static final class Part {
-        String id, folder, marker, folderGroup = "";
+        String id, folder, marker, folderGroup = "", fallbackFolder = "";
         Object title, folderTitle;
         boolean fixed, mount;
         List<String> required = new ArrayList<>();
@@ -107,6 +107,9 @@ final class Spec {
         List<String> only = new ArrayList<>();
         List<String> choices = new ArrayList<>();
         List<Object> choiceTitles = new ArrayList<>();
+        /* defaultWhen: device-dependent defaults, {detector, value} in order; the first detector that
+           matches (Launch.detector) replaces default before defaultMinRamGiB is considered. */
+        List<String[]> defaultWhen = new ArrayList<>();
     }
 
     static final class Folder {
@@ -121,7 +124,7 @@ final class Spec {
     }
 
     final JSONObject json;
-    final String label, logTag, storage, github, hooks, textureBackend, gogInstaller;
+    final String label, logTag, storage, github, hooks, textureBackend, gogInstaller, downloadArchivePrefix;
     final boolean separateTextureCache, performanceHud, textureSection;
     /** port.json textures.conversionRequired: a renderer that lacks an original format starts only after the
      *  conversion (no "Not now"; owner's decision of 24 November 2026 for Prey, as Frostpunk's own launcher). */
@@ -168,6 +171,7 @@ final class Spec {
         subtitle = app.opt("subtitle");
         logTag = app.optString("logTag", "Launcher");
         storage = app.optString("storage", "");
+        downloadArchivePrefix = app.optString("downloadArchivePrefix", "");
         github = app.optString("github", "").trim();
         hooks = app.optString("hooks", "");
         performanceHud = app.optBoolean("performanceHud", false);
@@ -254,6 +258,7 @@ final class Spec {
                 part.id = p.getString("id");
                 part.title = p.opt("title") != null ? p.opt("title") : part.id;
                 part.folder = p.optString("folder", "{storage}/" + part.id);
+                part.fallbackFolder = p.optString("fallbackFolder", "");
                 part.folderGroup = p.optString("folderGroup", "");
                 part.folderTitle = p.opt("folderTitle") != null ? p.opt("folderTitle") : dist.title;
                 part.fixed = p.optBoolean("fixed", false);
@@ -300,6 +305,11 @@ final class Spec {
             option.title = o.opt("title") != null ? o.opt("title") : option.key;
             option.hint = o.opt("hint");
             option.offer = o.opt("offer");
+            JSONArray when = o.optJSONArray("defaultWhen");
+            if (when != null) for (int j = 0; j < when.length(); ++j) {
+                JSONObject rule = when.getJSONObject(j);
+                option.defaultWhen.add(new String[] { rule.getString("os"), String.valueOf(rule.get("value")) });
+            }
             strings(o.optJSONArray("only"), option.only);
             JSONArray choices = o.optJSONArray("choices");
             if (choices != null) for (int j = 0; j < choices.length(); ++j) {
@@ -331,10 +341,8 @@ final class Spec {
         if (textures != null) {
             strings(textures.optJSONArray("formats"), textureFormats);
             if (textureFormats.isEmpty() && !textures.has("formats") && !textureBackend.isEmpty()) textureFormats.addAll(TextureFormats.DXT);
-            if (textures.has("etc2Formats")) strings(textures.optJSONArray("etc2Formats"), etc2Formats);
-            else etc2Formats.addAll(TextureFormats.ETC2);
-            if (textures.has("astcFormats")) strings(textures.optJSONArray("astcFormats"), astcFormats);
-            else astcFormats.addAll(TextureFormats.ASTC);
+            readCacheFormats(textures, "etc2Formats", etc2Formats, TextureFormats.ETC2);
+            readCacheFormats(textures, "astcFormats", astcFormats, TextureFormats.ASTC);
             if (textures.has("formats") || !textureFormats.isEmpty()) for (Mode mode : modes) mode.originalFormats = textureFormats;
         }
         separateTextureCache = textures != null && textures.optBoolean("separateCache", false);
@@ -400,6 +408,19 @@ final class Spec {
 
     private static void strings(JSONArray array, List<String> out) throws JSONException {
         if (array != null) for (int i = 0; i < array.length(); ++i) out.add(array.getString(i));
+    }
+
+    private static void readCacheFormats(JSONObject textures, String key, List<String> out, List<String> defaults) throws JSONException {
+        if (!textures.has(key)) { out.addAll(defaults); return; }
+        JSONArray names = textures.optJSONArray(key);
+        if (names == null) throw new JSONException("textures." + key + " must list known format names");
+        boolean allowAstc = "astcFormats".equals(key);
+        for (int i = 0; i < names.length(); ++i) {
+            Object name = names.opt(i);
+            if (!(name instanceof String) || !TextureFormats.cacheFormat((String)name, allowAstc))
+                throw new JSONException("textures." + key + " contains an unknown format " + name);
+            out.add((String)name);
+        }
     }
 
     static String asset(Context context, String name) throws IOException {

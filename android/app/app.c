@@ -53,6 +53,7 @@ typedef struct {
 #endif
 } app_context;
 static app_context *current;
+static _Atomic int rumble_ready;
 static pthread_mutex_t current_mutex=PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t foreground_changed=PTHREAD_COND_INITIALIZER;
 static void log_text(const char *text){__android_log_print(ANDROID_LOG_INFO,"FrostpunkProbe","%s",text);fprintf(stderr,"%s\n",text);}
@@ -287,6 +288,7 @@ static void crash_journal_install(const char *private_path) {
     for(size_t i=0;i<sizeof(crash_signals)/sizeof(*crash_signals);++i)sigaction(crash_signals[i],&action,&crash_previous[crash_signals[i]]);
 }
 __attribute__((visibility("default"))) void frostpunk_android_presented(void) {
+    atomic_store(&rumble_ready, 1);
     port_crash_marker_present(crash_journal_fd);
     pthread_mutex_lock(&current_mutex);
     if(current && !current->stopping)set_status(current,"\1");
@@ -558,6 +560,23 @@ JNIEXPORT void JNICALL Java_com_frostpunk_staticrecomp_TouchControls_nativeImeVi
     pthread_mutex_lock(&current_mutex);app_context *c=current;
     void (*set)(float)=c&&!c->stopping&&c->runtime_handle?dlsym(c->runtime_handle,"frostpunk_mobile_ime_viewport"):NULL;
     if(set)set(fraction);pthread_mutex_unlock(&current_mutex);
+}
+__attribute__((visibility("default"))) int frostpunk_android_rumble_available(void) { return atomic_load(&rumble_ready); }
+__attribute__((visibility("default"))) int frostpunk_android_rumble(unsigned left, unsigned right) {
+    pthread_mutex_lock(&current_mutex);
+    app_context *c=current; JNIEnv *env=NULL; int attached=0, ok=0;
+    JavaVM *vm=c?c->app->activity->vm:NULL; jclass cls=NULL;
+    if (!vm || c->stopping) goto done;
+    jint state=(*vm)->GetEnv(vm,(void**)&env,JNI_VERSION_1_6);
+    if (state==JNI_EDETACHED) { if ((*vm)->AttachCurrentThread(vm,&env,NULL)!=JNI_OK) goto done; attached=1; }
+    else if (state!=JNI_OK) goto done;
+    cls=(*env)->GetObjectClass(env,c->app->activity->clazz); if (!cls) goto done;
+    jmethodID method=(*env)->GetMethodID(env,cls,"onNativeRumble","(II)Z");
+    if (method) ok=(*env)->CallBooleanMethod(env,c->app->activity->clazz,method,(jint)left,(jint)right);
+done:
+    if (env) { if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); ok=0; } if (cls) (*env)->DeleteLocalRef(env,cls); }
+    if (attached) (*vm)->DetachCurrentThread(vm);
+    pthread_mutex_unlock(&current_mutex); return ok;
 }
 JNIEXPORT jboolean JNICALL Java_com_frostpunk_staticrecomp_TouchControls_nativeMouse(JNIEnv *env,jclass cls,jint action,jint buttons,jint meta,jfloat x,jfloat y,jfloat sx,jfloat sy) {
     (void)env;(void)cls;
@@ -892,6 +911,7 @@ static void apply_debug_environment(void) {
 static PFN_vkGetInstanceProcAddr open_vulkan(app_context *c,char *error,size_t error_size) {
     const char *renderer=getenv("PORT_RENDERER");
     if(renderer&&(!strcmp(renderer,"vulkan-panvk")||!strcmp(renderer,"native_vulkan_panvk")||!strcmp(renderer,"dxvk_panvk"))){
+        setenv("FROSTPUNK_VULKAN_DRIVER_REQUESTED","panvk",1);
         char cache[PATH_MAX], product[PROP_VALUE_MAX]={0};
         if(snprintf(cache,sizeof(cache),"%s/mesa-panvk-cache",c->private_path)<(int)sizeof(cache)&&
            (!mkdir(cache,0700)||errno==EEXIST))setenv("MESA_SHADER_CACHE_DIR",cache,0);
@@ -919,6 +939,7 @@ static PFN_vkGetInstanceProcAddr open_vulkan(app_context *c,char *error,size_t e
     }
     char reason[256]={0},message[512],hardware[PROP_VALUE_MAX]={0};const char *active="system";PFN_vkGetInstanceProcAddr get=NULL;
     int requested=turnip_requested(c);__system_property_get("ro.hardware.vulkan",hardware);
+    setenv("FROSTPUNK_VULKAN_DRIVER_REQUESTED",requested?"turnip":"system",1);
     int adreno=!strcmp(hardware,"adreno")&&!access("/dev/kgsl-3d0",R_OK|W_OK);
     /* A launcher selection must use the same driver that passed the format probe. */
     if(requested || (adreno && (!renderer || !*renderer))){

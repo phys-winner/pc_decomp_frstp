@@ -1,6 +1,7 @@
 /* libfrostpunk_rdvk.so internals shared by all translation units. */
 #pragma once
 #include <cstdint>
+#include <atomic>
 #include <cstring>
 #include <string>
 #include "rdvk_abi.h"
@@ -14,6 +15,10 @@ void log(const char* format, ...) __attribute__((format(printf, 1, 2)));
    swapchain creation failed, a feature missing) before the first presented frame; true, the GPU device was lost.
    Records it for the launcher, which offers the next renderer, and ends the game like stop(). */
 [[noreturn]] void renderer_stop(bool device_lost, const char* format, ...) __attribute__((format(printf, 2, 3)));
+extern char renderer_start_context[2048];
+void renderer_context_startup();
+extern std::atomic<uint64_t> renderer_cache_bytes, renderer_submit_attempt;
+extern std::atomic<uint64_t> renderer_query_pools;
 void renderer_presented();          /* after a present that returned VK_SUCCESS or VK_SUBOPTIMAL_KHR */
 bool renderer_has_presented();
 const char* gpu_failure_note();     /* why Gpu::init refused the driver (its last RDVK_GPU line) */

@@ -1,3 +1,4 @@
+#include "../host/native_worker.h"
 #include <algorithm>
 #include <array>
 #include <cstring>
@@ -97,7 +98,7 @@ static std::vector<uint8_t> convert_etc2(const uint8_t* data, size_t size, unsig
       std::vector<std::thread> workers;
       try {
         for (unsigned part = 1; part < parts; ++part)
-          workers.emplace_back(rows, unsigned(uint64_t(bh) * part / parts), unsigned(uint64_t(bh) * (part + 1) / parts));
+          workers.emplace_back([&, part] { fp_native_worker("etc2-convert", 1); rows(unsigned(uint64_t(bh) * part / parts), unsigned(uint64_t(bh) * (part + 1) / parts)); });
       } catch (...) { for (auto& worker : workers) worker.join(); throw; }
       rows(0, bh / parts);
       for (auto& worker : workers) worker.join();
@@ -163,6 +164,7 @@ static std::vector<uint8_t> convert(const uint8_t* data, size_t size, unsigned t
       // Do not enter the codec until every worker exists; a failed thread creation must not strand its peers.
       try {
         for (unsigned index = 1; index < threads; ++index) workers.emplace_back([&, index, ready] {
+          fp_native_worker("astc-convert", 1);
           if (ready.get()) results[index] = astcenc_compress_image(context.get(), &image, &swizzle, output.data() + at, encoded, index);
         });
       } catch (...) {

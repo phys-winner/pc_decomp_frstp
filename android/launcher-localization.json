@@ -380,7 +380,14 @@
     "Quality of the converted textures": "Качество сконвертированных текстур",
     "Quality of the converted textures: %s. It can be changed under Textures.": "Качество сконвертированных текстур: %s. Его можно изменить в разделе «Текстуры».",
     "Performance hints (ADPF)": "Подсказки производительности (ADPF)",
-    "Reports frame work to Android performance hints on supported devices. Turn off if the device overheats or frame times become unstable. Applies at the next game start.": "Передаёт Android время работы кадра через ADPF на поддерживаемых устройствах. Выключите при перегреве или нестабильном времени кадров. Применяется при следующем запуске игры."
+    "Reports frame work to Android performance hints on supported devices. Turn off if the device overheats or frame times become unstable. Applies at the next game start.": "Передаёт Android время работы кадра через ADPF на поддерживаемых устройствах. Выключите при перегреве или нестабильном времени кадров. Применяется при следующем запуске игры.",
+    "CPU: fast-core pool fallback": "CPU: запасной пул быстрых ядер",
+    "Off (prime core only)": "Выкл. (только prime-ядро)",
+    "Auto: fast cores when Android moves the game": "Авто: быстрые ядра, если Android сдвигает игру",
+    "Always use the fast-core pool": "Всегда пул быстрых ядер",
+    "The game keeps its main work on the fastest core. Some firmware (HyperOS) keeps moving it away from that core. Auto switches to all fast cores after it sees this; on by default on HyperOS. Restart the game after changing this setting.": "Игра держит основную работу на самом быстром ядре. Некоторые прошивки (HyperOS) постоянно уводят её с этого ядра. «Авто» переходит на все быстрые ядра, когда это замечено; на HyperOS включено по умолчанию. После изменения перезапустите игру.",
+    "Keep touch controls with a gamepad": "Оставлять сенсорное управление с геймпадом",
+    "Controller vibration": "Вибрация контроллера"
   },
   "de": {
     "Qualcomm shader interface fix": "Qualcomm-Korrektur für Shader-Schnittstellen",
@@ -763,7 +770,14 @@
     "Quality of the converted textures": "Qualität der konvertierten Texturen",
     "Quality of the converted textures: %s. It can be changed under Textures.": "Qualität der konvertierten Texturen: %s. Sie lässt sich unter Texturen ändern.",
     "Performance hints (ADPF)": "Leistungshinweise (ADPF)",
-    "Reports frame work to Android performance hints on supported devices. Turn off if the device overheats or frame times become unstable. Applies at the next game start.": "Meldet die Bildarbeitszeit an Android auf unterstützten Geräten. Bei Überhitzung oder unruhigen Bildzeiten ausschalten. Gilt ab dem nächsten Spielstart."
+    "Reports frame work to Android performance hints on supported devices. Turn off if the device overheats or frame times become unstable. Applies at the next game start.": "Meldet die Bildarbeitszeit an Android auf unterstützten Geräten. Bei Überhitzung oder unruhigen Bildzeiten ausschalten. Gilt ab dem nächsten Spielstart.",
+    "CPU: fast-core pool fallback": "CPU: Ausweichen auf schnelle Kerne",
+    "Off (prime core only)": "Aus (nur Prime-Kern)",
+    "Auto: fast cores when Android moves the game": "Auto: schnelle Kerne, wenn Android das Spiel verschiebt",
+    "Always use the fast-core pool": "Immer die schnellen Kerne verwenden",
+    "The game keeps its main work on the fastest core. Some firmware (HyperOS) keeps moving it away from that core. Auto switches to all fast cores after it sees this; on by default on HyperOS. Restart the game after changing this setting.": "Das Spiel hält seine Hauptarbeit auf dem schnellsten Kern. Manche Firmware (HyperOS) verschiebt es ständig von diesem Kern. Auto wechselt auf alle schnellen Kerne, sobald das erkannt wird; unter HyperOS standardmäßig an. Starten Sie das Spiel nach einer Änderung neu.",
+    "Keep touch controls with a gamepad": "Touch-Steuerung mit Gamepad behalten",
+    "Controller vibration": "Controller-Vibration"
   },
   "pl": {
     "Qualcomm shader interface fix": "Poprawka interfejsów shaderów Qualcomm",
@@ -1146,7 +1160,14 @@
     "Quality of the converted textures": "Jakość przekonwertowanych tekstur",
     "Quality of the converted textures: %s. It can be changed under Textures.": "Jakość przekonwertowanych tekstur: %s. Można ją zmienić w sekcji Tekstury.",
     "Performance hints (ADPF)": "Wskazówki wydajności (ADPF)",
-    "Reports frame work to Android performance hints on supported devices. Turn off if the device overheats or frame times become unstable. Applies at the next game start.": "Przekazuje Androidowi czas pracy klatki na obsługiwanych urządzeniach. Wyłącz przy przegrzewaniu lub niestabilnym czasie klatek. Działa od następnego uruchomienia gry."
+    "Reports frame work to Android performance hints on supported devices. Turn off if the device overheats or frame times become unstable. Applies at the next game start.": "Przekazuje Androidowi czas pracy klatki na obsługiwanych urządzeniach. Wyłącz przy przegrzewaniu lub niestabilnym czasie klatek. Działa od następnego uruchomienia gry.",
+    "CPU: fast-core pool fallback": "CPU: zapasowa pula szybkich rdzeni",
+    "Off (prime core only)": "Wył. (tylko rdzeń prime)",
+    "Auto: fast cores when Android moves the game": "Auto: szybkie rdzenie, gdy Android przenosi grę",
+    "Always use the fast-core pool": "Zawsze pula szybkich rdzeni",
+    "The game keeps its main work on the fastest core. Some firmware (HyperOS) keeps moving it away from that core. Auto switches to all fast cores after it sees this; on by default on HyperOS. Restart the game after changing this setting.": "Gra trzyma główną pracę na najszybszym rdzeniu. Niektóre systemy (HyperOS) ciągle ją z niego przenoszą. Auto przełącza na wszystkie szybkie rdzenie, gdy to wykryje; w HyperOS domyślnie włączone. Po zmianie uruchom grę ponownie.",
+    "Keep touch controls with a gamepad": "Zachowaj sterowanie dotykowe z kontrolerem",
+    "Controller vibration": "Wibracje kontrolera"
   },
   "fr": {
     "Qualcomm shader interface fix": "Correctif Qualcomm des interfaces de shaders",
@@ -1529,7 +1550,14 @@
     "Quality of the converted textures": "Qualité des textures converties",
     "Quality of the converted textures: %s. It can be changed under Textures.": "Qualité des textures converties : %s. Modifiable dans Textures.",
     "Performance hints (ADPF)": "Indications de performance (ADPF)",
-    "Reports frame work to Android performance hints on supported devices. Turn off if the device overheats or frame times become unstable. Applies at the next game start.": "Transmet à Android le temps de travail par image via ADPF sur les appareils compatibles. Désactivez cette option en cas de surchauffe ou de temps de trame instables. Prend effet au prochain lancement du jeu."
+    "Reports frame work to Android performance hints on supported devices. Turn off if the device overheats or frame times become unstable. Applies at the next game start.": "Transmet à Android le temps de travail par image via ADPF sur les appareils compatibles. Désactivez cette option en cas de surchauffe ou de temps de trame instables. Prend effet au prochain lancement du jeu.",
+    "CPU: fast-core pool fallback": "CPU : secours sur les cœurs rapides",
+    "Off (prime core only)": "Désactivé (cœur principal seul)",
+    "Auto: fast cores when Android moves the game": "Auto : cœurs rapides si Android déplace le jeu",
+    "Always use the fast-core pool": "Toujours utiliser les cœurs rapides",
+    "The game keeps its main work on the fastest core. Some firmware (HyperOS) keeps moving it away from that core. Auto switches to all fast cores after it sees this; on by default on HyperOS. Restart the game after changing this setting.": "Auto utilise les cœurs rapides si Android déplace le jeu. Activé par défaut sous HyperOS. Redémarrez le jeu après modification.",
+    "Keep touch controls with a gamepad": "Garder les commandes tactiles avec une manette",
+    "Controller vibration": "Vibration de la manette"
   },
   "es": {
     "Qualcomm shader interface fix": "Corrección de interfaces de sombreadores de Qualcomm",
@@ -1912,7 +1940,14 @@
     "Quality of the converted textures": "Calidad de las texturas convertidas",
     "Quality of the converted textures: %s. It can be changed under Textures.": "Calidad de las texturas convertidas: %s. Se puede cambiar en Texturas.",
     "Performance hints (ADPF)": "Sugerencias de rendimiento (ADPF)",
-    "Reports frame work to Android performance hints on supported devices. Turn off if the device overheats or frame times become unstable. Applies at the next game start.": "Comunica a Android el tiempo de trabajo por fotograma mediante ADPF en dispositivos compatibles. Desactívalo si el dispositivo se sobrecalienta o los tiempos de fotograma son inestables. Se aplica al iniciar el juego de nuevo."
+    "Reports frame work to Android performance hints on supported devices. Turn off if the device overheats or frame times become unstable. Applies at the next game start.": "Comunica a Android el tiempo de trabajo por fotograma mediante ADPF en dispositivos compatibles. Desactívalo si el dispositivo se sobrecalienta o los tiempos de fotograma son inestables. Se aplica al iniciar el juego de nuevo.",
+    "CPU: fast-core pool fallback": "CPU: alternativa de núcleos rápidos",
+    "Off (prime core only)": "Desactivado (solo núcleo principal)",
+    "Auto: fast cores when Android moves the game": "Auto: núcleos rápidos si Android mueve el juego",
+    "Always use the fast-core pool": "Usar siempre el grupo de núcleos rápidos",
+    "The game keeps its main work on the fastest core. Some firmware (HyperOS) keeps moving it away from that core. Auto switches to all fast cores after it sees this; on by default on HyperOS. Restart the game after changing this setting.": "Auto usa los núcleos rápidos si Android mueve el juego. Activado por defecto en HyperOS. Reinicia el juego tras cambiarlo.",
+    "Keep touch controls with a gamepad": "Mantener controles táctiles con mando",
+    "Controller vibration": "Vibración del mando"
   },
   "it": {
     "Qualcomm shader interface fix": "Correzione Qualcomm delle interfacce degli shader",
@@ -2295,7 +2330,14 @@
     "Quality of the converted textures": "Qualità delle texture convertite",
     "Quality of the converted textures: %s. It can be changed under Textures.": "Qualità delle texture convertite: %s. Si può cambiare in Texture.",
     "Performance hints (ADPF)": "Indicazioni sulle prestazioni (ADPF)",
-    "Reports frame work to Android performance hints on supported devices. Turn off if the device overheats or frame times become unstable. Applies at the next game start.": "Comunica ad Android il tempo di lavoro per fotogramma tramite ADPF sui dispositivi supportati. Disattiva in caso di surriscaldamento o tempi dei fotogrammi instabili. Si applica al prossimo avvio del gioco."
+    "Reports frame work to Android performance hints on supported devices. Turn off if the device overheats or frame times become unstable. Applies at the next game start.": "Comunica ad Android il tempo di lavoro per fotogramma tramite ADPF sui dispositivi supportati. Disattiva in caso di surriscaldamento o tempi dei fotogrammi instabili. Si applica al prossimo avvio del gioco.",
+    "CPU: fast-core pool fallback": "CPU: ripiego sui core veloci",
+    "Off (prime core only)": "Disattivato (solo core principale)",
+    "Auto: fast cores when Android moves the game": "Auto: core veloci se Android sposta il gioco",
+    "Always use the fast-core pool": "Usa sempre il gruppo di core veloci",
+    "The game keeps its main work on the fastest core. Some firmware (HyperOS) keeps moving it away from that core. Auto switches to all fast cores after it sees this; on by default on HyperOS. Restart the game after changing this setting.": "Auto usa i core veloci se Android sposta il gioco. Attivo per impostazione predefinita su HyperOS. Riavvia il gioco dopo la modifica.",
+    "Keep touch controls with a gamepad": "Mantieni i comandi touch con il controller",
+    "Controller vibration": "Vibrazione del controller"
   },
   "pt-BR": {
     "Qualcomm shader interface fix": "Correção das interfaces de shaders da Qualcomm",
@@ -2678,7 +2720,14 @@
     "Quality of the converted textures": "Qualidade das texturas convertidas",
     "Quality of the converted textures: %s. It can be changed under Textures.": "Qualidade das texturas convertidas: %s. Pode ser alterada em Texturas.",
     "Performance hints (ADPF)": "Dicas de desempenho (ADPF)",
-    "Reports frame work to Android performance hints on supported devices. Turn off if the device overheats or frame times become unstable. Applies at the next game start.": "Informa ao Android o tempo de trabalho por quadro via ADPF em dispositivos compatíveis. Desative se o dispositivo superaquecer ou os tempos dos quadros ficarem instáveis. Aplica-se na próxima inicialização do jogo."
+    "Reports frame work to Android performance hints on supported devices. Turn off if the device overheats or frame times become unstable. Applies at the next game start.": "Informa ao Android o tempo de trabalho por quadro via ADPF em dispositivos compatíveis. Desative se o dispositivo superaquecer ou os tempos dos quadros ficarem instáveis. Aplica-se na próxima inicialização do jogo.",
+    "CPU: fast-core pool fallback": "CPU: alternativa de núcleos rápidos",
+    "Off (prime core only)": "Desativado (apenas núcleo principal)",
+    "Auto: fast cores when Android moves the game": "Auto: núcleos rápidos se o Android mover o jogo",
+    "Always use the fast-core pool": "Sempre usar o grupo de núcleos rápidos",
+    "The game keeps its main work on the fastest core. Some firmware (HyperOS) keeps moving it away from that core. Auto switches to all fast cores after it sees this; on by default on HyperOS. Restart the game after changing this setting.": "Auto usa os núcleos rápidos se o Android mover o jogo. Ativado por padrão no HyperOS. Reinicie o jogo após alterar.",
+    "Keep touch controls with a gamepad": "Manter controles de toque com controle conectado",
+    "Controller vibration": "Vibração do controle"
   },
   "tr": {
     "Qualcomm shader interface fix": "Qualcomm gölgelendirici arayüzü düzeltmesi",
@@ -3061,7 +3110,14 @@
     "Quality of the converted textures": "Dönüştürülen dokuların kalitesi",
     "Quality of the converted textures: %s. It can be changed under Textures.": "Dönüştürülen dokuların kalitesi: %s. Dokular bölümünde değiştirilebilir.",
     "Performance hints (ADPF)": "Performans ipuçları (ADPF)",
-    "Reports frame work to Android performance hints on supported devices. Turn off if the device overheats or frame times become unstable. Applies at the next game start.": "Desteklenen cihazlarda kare işleme süresini ADPF aracılığıyla Android’e bildirir. Cihaz aşırı ısınırsa veya kare süreleri kararsızlaşırsa kapatın. Oyunun bir sonraki başlatılışında uygulanır."
+    "Reports frame work to Android performance hints on supported devices. Turn off if the device overheats or frame times become unstable. Applies at the next game start.": "Desteklenen cihazlarda kare işleme süresini ADPF aracılığıyla Android’e bildirir. Cihaz aşırı ısınırsa veya kare süreleri kararsızlaşırsa kapatın. Oyunun bir sonraki başlatılışında uygulanır.",
+    "CPU: fast-core pool fallback": "CPU: hızlı çekirdek havuzu yedeği",
+    "Off (prime core only)": "Kapalı (yalnızca ana çekirdek)",
+    "Auto: fast cores when Android moves the game": "Otomatik: Android oyunu taşırsa hızlı çekirdekler",
+    "Always use the fast-core pool": "Her zaman hızlı çekirdek havuzunu kullan",
+    "The game keeps its main work on the fastest core. Some firmware (HyperOS) keeps moving it away from that core. Auto switches to all fast cores after it sees this; on by default on HyperOS. Restart the game after changing this setting.": "Android oyunu taşırsa otomatik mod hızlı çekirdekleri kullanır. HyperOS üzerinde varsayılan olarak açıktır. Değişiklikten sonra oyunu yeniden başlatın.",
+    "Keep touch controls with a gamepad": "Oyun kumandasıyla dokunmatik kontrolleri koru",
+    "Controller vibration": "Oyun kumandası titreşimi"
   },
   "ja": {
     "Qualcomm shader interface fix": "Qualcomm のシェーダーインターフェース修正",
@@ -3444,7 +3500,14 @@
     "Quality of the converted textures": "変換後のテクスチャの品質",
     "Quality of the converted textures: %s. It can be changed under Textures.": "変換後のテクスチャの品質: %s。「テクスチャ」で変更できます。",
     "Performance hints (ADPF)": "パフォーマンスヒント（ADPF）",
-    "Reports frame work to Android performance hints on supported devices. Turn off if the device overheats or frame times become unstable. Applies at the next game start.": "対応端末でADPFを通じてフレームの処理時間をAndroidに報告します。端末が過熱する場合やフレーム時間が不安定になる場合はオフにしてください。次回のゲーム起動時に適用されます。"
+    "Reports frame work to Android performance hints on supported devices. Turn off if the device overheats or frame times become unstable. Applies at the next game start.": "対応端末でADPFを通じてフレームの処理時間をAndroidに報告します。端末が過熱する場合やフレーム時間が不安定になる場合はオフにしてください。次回のゲーム起動時に適用されます。",
+    "CPU: fast-core pool fallback": "CPU：高速コアプールへの切り替え",
+    "Off (prime core only)": "オフ（最速コアのみ）",
+    "Auto: fast cores when Android moves the game": "自動：Androidがゲームを移動したら高速コアへ",
+    "Always use the fast-core pool": "常に高速コアプールを使用",
+    "The game keeps its main work on the fastest core. Some firmware (HyperOS) keeps moving it away from that core. Auto switches to all fast cores after it sees this; on by default on HyperOS. Restart the game after changing this setting.": "Androidがゲームを移動すると自動で高速コアに切り替えます。HyperOSでは既定で有効です。変更後はゲームを再起動してください。",
+    "Keep touch controls with a gamepad": "ゲームパッド使用時もタッチ操作を表示",
+    "Controller vibration": "ゲームパッドの振動"
   },
   "ko": {
     "Qualcomm shader interface fix": "Qualcomm 셰이더 인터페이스 수정",
@@ -3827,7 +3890,14 @@
     "Quality of the converted textures": "변환된 텍스처 품질",
     "Quality of the converted textures: %s. It can be changed under Textures.": "변환된 텍스처 품질: %s. 텍스처에서 바꿀 수 있습니다.",
     "Performance hints (ADPF)": "성능 힌트(ADPF)",
-    "Reports frame work to Android performance hints on supported devices. Turn off if the device overheats or frame times become unstable. Applies at the next game start.": "지원 기기에서 ADPF를 통해 프레임 작업 시간을 Android에 전달합니다. 기기가 과열되거나 프레임 시간이 불안정해지면 끄세요. 다음 게임 시작 시 적용됩니다."
+    "Reports frame work to Android performance hints on supported devices. Turn off if the device overheats or frame times become unstable. Applies at the next game start.": "지원 기기에서 ADPF를 통해 프레임 작업 시간을 Android에 전달합니다. 기기가 과열되거나 프레임 시간이 불안정해지면 끄세요. 다음 게임 시작 시 적용됩니다.",
+    "CPU: fast-core pool fallback": "CPU: 고속 코어 풀 대체",
+    "Off (prime core only)": "끄기 (최고 성능 코어만)",
+    "Auto: fast cores when Android moves the game": "자동: Android가 게임을 이동하면 고속 코어 사용",
+    "Always use the fast-core pool": "항상 고속 코어 풀 사용",
+    "The game keeps its main work on the fastest core. Some firmware (HyperOS) keeps moving it away from that core. Auto switches to all fast cores after it sees this; on by default on HyperOS. Restart the game after changing this setting.": "Android가 게임을 이동하면 자동으로 고속 코어를 사용합니다. HyperOS에서 기본으로 켜집니다. 변경 후 게임을 다시 시작하세요.",
+    "Keep touch controls with a gamepad": "게임패드 사용 시 터치 조작 유지",
+    "Controller vibration": "게임패드 진동"
   },
   "zh-CN": {
     "Qualcomm shader interface fix": "Qualcomm 着色器接口修复",
@@ -4210,7 +4280,14 @@
     "Quality of the converted textures": "转换后纹理的质量",
     "Quality of the converted textures: %s. It can be changed under Textures.": "转换后纹理的质量：%s。可在“纹理”中更改。",
     "Performance hints (ADPF)": "性能提示（ADPF）",
-    "Reports frame work to Android performance hints on supported devices. Turn off if the device overheats or frame times become unstable. Applies at the next game start.": "在受支持的设备上，通过ADPF向Android报告帧处理时间。如果设备过热或帧时间不稳定，请关闭此选项。下次启动游戏时生效。"
+    "Reports frame work to Android performance hints on supported devices. Turn off if the device overheats or frame times become unstable. Applies at the next game start.": "在受支持的设备上，通过ADPF向Android报告帧处理时间。如果设备过热或帧时间不稳定，请关闭此选项。下次启动游戏时生效。",
+    "CPU: fast-core pool fallback": "CPU：快速核心池回退",
+    "Off (prime core only)": "关闭（仅最强核心）",
+    "Auto: fast cores when Android moves the game": "自动：Android迁移游戏时使用快速核心",
+    "Always use the fast-core pool": "始终使用快速核心池",
+    "The game keeps its main work on the fastest core. Some firmware (HyperOS) keeps moving it away from that core. Auto switches to all fast cores after it sees this; on by default on HyperOS. Restart the game after changing this setting.": "Android迁移游戏时，自动模式会切换至快速核心。HyperOS默认启用。更改后请重启游戏。",
+    "Keep touch controls with a gamepad": "使用手柄时保留触控",
+    "Controller vibration": "手柄振动"
   },
   "fa": {
     "Qualcomm shader interface fix": "اصلاح رابط سایه‌زن‌های Qualcomm",
@@ -4593,7 +4670,14 @@
     "Quality of the converted textures": "کیفیت بافت‌های تبدیل‌شده",
     "Quality of the converted textures: %s. It can be changed under Textures.": "کیفیت بافت‌های تبدیل‌شده: %s. در بخش بافت‌ها قابل تغییر است.",
     "Performance hints (ADPF)": "راهنمای عملکرد (ADPF)",
-    "Reports frame work to Android performance hints on supported devices. Turn off if the device overheats or frame times become unstable. Applies at the next game start.": "در دستگاه‌های پشتیبانی‌شده، زمان پردازش هر فریم را از طریق ADPF به اندروید گزارش می‌دهد. اگر دستگاه بیش از حد گرم شد یا زمان فریم‌ها ناپایدار شد، آن را خاموش کنید. از اجرای بعدی بازی اعمال می‌شود."
+    "Reports frame work to Android performance hints on supported devices. Turn off if the device overheats or frame times become unstable. Applies at the next game start.": "در دستگاه‌های پشتیبانی‌شده، زمان پردازش هر فریم را از طریق ADPF به اندروید گزارش می‌دهد. اگر دستگاه بیش از حد گرم شد یا زمان فریم‌ها ناپایدار شد، آن را خاموش کنید. از اجرای بعدی بازی اعمال می‌شود.",
+    "CPU: fast-core pool fallback": "پردازنده: جایگزین با هسته‌های سریع",
+    "Off (prime core only)": "خاموش (فقط هسته اصلی)",
+    "Auto: fast cores when Android moves the game": "خودکار: هسته‌های سریع هنگام جابه‌جایی بازی",
+    "Always use the fast-core pool": "همیشه استفاده از مجموعه هسته‌های سریع",
+    "The game keeps its main work on the fastest core. Some firmware (HyperOS) keeps moving it away from that core. Auto switches to all fast cores after it sees this; on by default on HyperOS. Restart the game after changing this setting.": "اگر اندروید بازی را جابه‌جا کند، حالت خودکار از هسته‌های سریع استفاده می‌کند. در HyperOS پیش‌فرض روشن است. پس از تغییر، بازی را دوباره اجرا کنید.",
+    "Keep touch controls with a gamepad": "حفظ کنترل لمسی با دسته بازی",
+    "Controller vibration": "لرزش دسته بازی"
   },
   "cs": {
     "Qualcomm shader interface fix": "Oprava rozhraní shaderů pro Qualcomm",
@@ -4976,7 +5060,14 @@
     "Quality of the converted textures": "Kvalita převedených textur",
     "Quality of the converted textures: %s. It can be changed under Textures.": "Kvalita převedených textur: %s. Lze ji změnit v části Textury.",
     "Performance hints (ADPF)": "Pokyny k výkonu (ADPF)",
-    "Reports frame work to Android performance hints on supported devices. Turn off if the device overheats or frame times become unstable. Applies at the next game start.": "Na podporovaných zařízeních předává Androidu dobu zpracování snímku přes ADPF. Vypněte při přehřívání zařízení nebo nestabilní době snímků. Projeví se při příštím spuštění hry."
+    "Reports frame work to Android performance hints on supported devices. Turn off if the device overheats or frame times become unstable. Applies at the next game start.": "Na podporovaných zařízeních předává Androidu dobu zpracování snímku přes ADPF. Vypněte při přehřívání zařízení nebo nestabilní době snímků. Projeví se při příštím spuštění hry.",
+    "CPU: fast-core pool fallback": "CPU: záložní skupina rychlých jader",
+    "Off (prime core only)": "Vypnuto (jen hlavní jádro)",
+    "Auto: fast cores when Android moves the game": "Automaticky: rychlá jádra při přesunu hry Androidem",
+    "Always use the fast-core pool": "Vždy používat skupinu rychlých jader",
+    "The game keeps its main work on the fastest core. Some firmware (HyperOS) keeps moving it away from that core. Auto switches to all fast cores after it sees this; on by default on HyperOS. Restart the game after changing this setting.": "Automatický režim použije rychlá jádra, pokud Android přesune hru. V HyperOS je zapnutý ve výchozím stavu. Po změně restartujte hru.",
+    "Keep touch controls with a gamepad": "Ponechat dotykové ovládání s gamepadem",
+    "Controller vibration": "Vibrace gamepadu"
   },
   "hu": {
     "Qualcomm shader interface fix": "Qualcomm shaderinterfész-javítás",
@@ -5359,6 +5450,13 @@
     "Quality of the converted textures": "A konvertált textúrák minősége",
     "Quality of the converted textures: %s. It can be changed under Textures.": "A konvertált textúrák minősége: %s. A Textúrák részben módosítható.",
     "Performance hints (ADPF)": "Teljesítményjelzések (ADPF)",
-    "Reports frame work to Android performance hints on supported devices. Turn off if the device overheats or frame times become unstable. Applies at the next game start.": "A támogatott eszközökön az ADPF-en keresztül jelenti az Androidnak a képkockák feldolgozási idejét. Kapcsolja ki, ha az eszköz túlmelegszik vagy a képkockaidők ingadoznak. A játék következő indításakor lép érvénybe."
+    "Reports frame work to Android performance hints on supported devices. Turn off if the device overheats or frame times become unstable. Applies at the next game start.": "A támogatott eszközökön az ADPF-en keresztül jelenti az Androidnak a képkockák feldolgozási idejét. Kapcsolja ki, ha az eszköz túlmelegszik vagy a képkockaidők ingadoznak. A játék következő indításakor lép érvénybe.",
+    "CPU: fast-core pool fallback": "CPU: gyors magok tartalék csoportja",
+    "Off (prime core only)": "Kikapcsolva (csak a fő mag)",
+    "Auto: fast cores when Android moves the game": "Automatikus: gyors magok, ha az Android áthelyezi a játékot",
+    "Always use the fast-core pool": "Mindig a gyors magok csoportját használja",
+    "The game keeps its main work on the fastest core. Some firmware (HyperOS) keeps moving it away from that core. Auto switches to all fast cores after it sees this; on by default on HyperOS. Restart the game after changing this setting.": "Az automatikus mód gyors magokra vált, ha az Android áthelyezi a játékot. HyperOS alatt alapból bekapcsolva. Módosítás után indítsa újra a játékot.",
+    "Keep touch controls with a gamepad": "Érintéses vezérlés megtartása játékvezérlővel",
+    "Controller vibration": "Játékvezérlő rezgése"
   }
 }

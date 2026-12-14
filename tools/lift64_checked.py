@@ -10,7 +10,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "reference/pcrecomp/tools/lift"))
 from lift64_cpu import Lifter, PACKED_CMP_RE, SSE_CMP_PRED
-from capstone.x86 import X86_OP_IMM, X86_OP_MEM, X86_OP_REG, X86_REG_RSP
+from capstone.x86 import X86_OP_IMM, X86_OP_MEM, X86_OP_REG, X86_REG_RSP, X86_REG_EIP
 
 # x86 read-modify-writes that are atomic full barriers with a `lock` prefix (cpu64.h lock_<op><W>).
 LOCKED_UNARY = ("inc", "dec", "neg", "not")
@@ -60,6 +60,20 @@ def digest(path):
 
 
 class CheckedLifter(Lifter):
+    def addr_expr(self, instruction, operand):
+        # In long mode 0x67 wraps the effective offset to 32 bits before the
+        # access. The shared lifter uses 64-bit CPU fields even for ECX/ESI.
+        if instruction.addr_size == 4 and operand.mem.base == X86_REG_EIP:
+            return '0x%Xull' % ((instruction.address + instruction.size + operand.mem.disp) & 0xFFFFFFFF)
+        value = super().addr_expr(instruction, operand)
+        return '((uint64_t)(uint32_t)(%s))' % value if instruction.addr_size == 4 else value
+
+    def seg_off(self, instruction, operand):
+        if instruction.addr_size == 4 and operand.mem.base == X86_REG_EIP:
+            return '0x%Xull' % ((instruction.address + instruction.size + operand.mem.disp) & 0xFFFFFFFF)
+        value = super().seg_off(instruction, operand)
+        return '((uint64_t)(uint32_t)(%s))' % value if instruction.addr_size == 4 else value
+
     def __init__(self, *args, original_sha256=None, **kwargs):
         super().__init__(*args, **kwargs)
         self.verified_frostpunk_wrapper = original_sha256 == ORIGINAL_SHA256
@@ -123,6 +137,41 @@ class CheckedLifter(Lifter):
         return None
 
     def translate(self, instruction, labels):
+        m = instruction.mnemonic
+        if m in ('div', 'idiv'):
+            s = instruction.operands[0]
+            return ['frostpunk_divide(c, (uint64_t)(%s), %d, %d, 0x%Xull);' %
+                    (self.src(instruction, s), s.size, m == 'idiv', instruction.address)]
+        if m == 'lfence':
+            return ['__atomic_thread_fence(__ATOMIC_SEQ_CST);']
+        if m == 'popcnt':
+            d, s = instruction.operands
+            return ['{ uint64_t _v = %s; %s c->zf=(_v==0); c->cf=c->of=c->sf=c->af=c->pf=0; }' %
+                    (self.src(instruction, s), self.dst_write(instruction, d,
+                     'frostpunk_popcount(_v)'))]
+        if m in ('cvtss2si', 'cvtsd2si'):
+            d, s = instruction.operands
+            if m == 'cvtss2si':
+                raw = ('c->xmm[%d].u32[0]' % self._xi(s) if self._is_xmm(s)
+                       else 'rd32(%s)' % self.addr_expr(instruction, s))
+                return [self.dst_write(instruction, d, 'frostpunk_cvt_integer_f32_bits(c, %s, %d)' %
+                                      (raw, d.size * 8))]
+            lane = self._ss if m == 'cvtss2si' else self._sd
+            return [self.dst_write(instruction, d, 'frostpunk_cvt_integer(c, %s, %d)' %
+                                  (lane(instruction, s), d.size * 8))]
+        if m in ('cvtps2dq', 'cvtpd2dq'):
+            d, s = instruction.operands
+            field, count = ('f32', 4) if m == 'cvtps2dq' else ('f64', 2)
+            return ['{ XMM _s = %s, _r = {{0}}; %s c->xmm[%d] = _r; }' %
+                    (self._xm(instruction, s), ' '.join('_r.u32[%d] = (uint32_t)%s(c, _s.%s[%d], 32);' %
+                     (i, 'frostpunk_cvt_integer_f32_bits' if m == 'cvtps2dq' else 'frostpunk_cvt_integer',
+                      'u32' if m == 'cvtps2dq' else field, i) for i in range(count)), self._xi(d))]
+        if m.startswith('cvtsi2ss') or m.startswith('cvtsi2sd'):
+            d, s = instruction.operands
+            wide = m.startswith('cvtsi2sd')
+            lane = self._sd if wide else self._ss
+            return ['%s = frostpunk_cvt_to_%s(c, (int%d_t)(%s));' %
+                    (lane(instruction, d), 'double' if wide else 'float', s.size * 8, self.src(instruction, s))]
         locked = self.locked(instruction)
         if locked is not None:
             return locked

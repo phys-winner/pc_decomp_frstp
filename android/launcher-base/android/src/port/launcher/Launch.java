@@ -65,6 +65,7 @@ public final class Launch {
         Spec.Distribution d = distributionOf(activity, spec);
         Launch launch = new Launch(activity, spec, d);
         monitor(activity.getApplicationContext(), d, launch.renderer());
+        Texts.reset();
         launch.environment();
         return launch;
     }
@@ -116,6 +117,10 @@ public final class Launch {
     }
 
     public String distribution() { return distribution.id; }
+
+    public String archiveProblem() {
+        return archiveUnavailable ? Texts.t(activity, Texts.ARCHIVE_UNAVAILABLE) : null;
+    }
 
     /** The launcher's language for the game's own messages: "en", "ru", "de" or "pl". */
     public String language() { return language(activity); }
@@ -170,10 +175,17 @@ public final class Launch {
         return null;
     }
 
+    /** The player's saved choice, or null if the option still uses its default. */
+    public static String savedOption(Context context, String key) {
+        return State.get(context, State.CHOICES, "option." + key, null);
+    }
+
     static String option(Context context, Spec.Option option) {
         if (option.arm64Only && !android.os.Process.is64Bit()) return "0";
-        String saved = State.get(context, State.CHOICES, "option." + option.key, null);
+        String saved = savedOption(context, option.key);
         if (saved != null) return saved;
+        String[] rule = defaultRule(option);
+        if (rule != null) return rule[1];
         if (option.defaultMinRamGiB <= 0) return option.value;
         ActivityManager manager = (ActivityManager)context.getSystemService(Context.ACTIVITY_SERVICE);
         ActivityManager.MemoryInfo memory = new ActivityManager.MemoryInfo();
@@ -185,9 +197,34 @@ public final class Launch {
         return totalMem >= option.defaultMinRamGiB * (1L << 30) ? "1" : "0";
     }
 
+    /** Device detectors of port.json "defaultWhen", public API only. Unknown names never match, so an
+     *  older launcher or a typo falls back to "default". */
+    static boolean detector(String name) {
+        if ("hyperos".equals(name)) return HyperOs.detected();
+        return false;
+    }
+
+    /** The first defaultWhen rule {detector, value} whose detector matches this device, or null. */
+    static String[] defaultRule(Spec.Option option) {
+        for (String[] rule : option.defaultWhen) if (detector(rule[0])) return rule;
+        return null;
+    }
+
+    /** Where option()'s value comes from, for PORT_OPTION_SOURCE_<KEY> and the logs: "saved",
+     *  "default:<detector>" (defaultWhen), "default:ram" (defaultMinRamGiB), "arm64Only" or "default". */
+    static String optionSource(Context context, Spec.Option option) {
+        if (option.arm64Only && !android.os.Process.is64Bit()) return "arm64Only";
+        if (savedOption(context, option.key) != null) return "saved";
+        String[] rule = defaultRule(option);
+        if (rule != null) return "default:" + rule[0];
+        return option.defaultMinRamGiB > 0 ? "default:ram" : "default";
+    }
+
     public boolean skipIntro() {
         return "1".equals(State.get(activity, State.CHOICES, "intro." + distribution.id, distribution.introDefault ? "1" : "0"));
     }
+
+    private boolean archiveUnavailable;
 
     /** PORT_* variables for the game's native code (native/port_env.h): no JNI names involved. */
     private void environment() {
@@ -205,23 +242,32 @@ public final class Launch {
             File folder = Install.folder(activity, spec, distribution, p);
             set("PORT_PART_" + p.id.toUpperCase(Locale.ROOT), folder.getAbsolutePath());
             String mount = Install.mount(activity, distribution, p);
+            String id = p.id.toUpperCase(Locale.ROOT);
+            set("PORT_MOUNT_" + id, "");
+            set("PORT_MOUNT_FD_" + id, "");
             if (!mount.isEmpty()) {
-                String id = p.id.toUpperCase(Locale.ROOT);
-                set("PORT_MOUNT_" + id, new File(State.folder(activity), "mount-" + distribution.id + "-" + p.id + ".zmi").getAbsolutePath());
                 /* The archive's descriptor, opened here and left open for the process: the game's file
                    layer (native/zipmount.c) reads it in place, whatever provider the archive came from. */
-                try {
-                    android.os.ParcelFileDescriptor fd = mount.startsWith("content:")
-                        ? activity.getContentResolver().openFileDescriptor(android.net.Uri.parse(mount), "r")
-                        : android.os.ParcelFileDescriptor.open(new File(mount), android.os.ParcelFileDescriptor.MODE_READ_ONLY);
-                    if (fd != null) set("PORT_MOUNT_FD_" + id, Integer.toString(fd.detachFd()));
+                File index = Install.archiveIndex(activity, distribution, p);
+                try (android.os.ParcelFileDescriptor fd = Install.openArchive(activity, mount)) {
+                    if (!index.isFile() || !Storage.seekable(fd)) {
+                        archiveUnavailable = true;
+                        continue;
+                    }
+                    set("PORT_MOUNT_" + id, index.getAbsolutePath());
+                    set("PORT_MOUNT_FD_" + id, Integer.toString(fd.detachFd()));
                 } catch (java.io.IOException | RuntimeException e) {
+                    archiveUnavailable = true;
                     android.util.Log.w("Launcher", "archive " + mount + ": " + e);
                 }
             }
         }
-        for (Spec.Option o : spec.options(distribution.id))
-            set("PORT_OPTION_" + o.key.toUpperCase(Locale.ROOT), option(o.key));
+        for (Spec.Option o : spec.options(distribution.id)) {
+            String key = o.key.toUpperCase(Locale.ROOT);
+            set("PORT_OPTION_" + key, option(o.key));
+            /* Whether the value is the player's or a (device-dependent) default: native logs say which. */
+            set("PORT_OPTION_SOURCE_" + key, optionSource(activity, o));
+        }
         if (spec.separateTextureCache) {
             File game = folder(distribution.parts.get(0).id);
             set("PORT_TEXTURE_CACHE_ROOT", Install.textureCacheRoot(activity, spec, distribution, game).getAbsolutePath());
@@ -291,6 +337,8 @@ public final class Launch {
      *  The renderer is not blamed for it. */
     public void failed(String reason) { recordFailure(State.folder(activity), distribution.id, reason); }
 
+    public void storageFailed(String reason) { recordFailure(State.folder(activity), distribution.id, reason, true); }
+
     /** The selected renderer failed (owner's decision of 24 November 2026; RendererFailure): it did not start
      *  (deviceLost false: the driver library is missing or refused, the driver's identity is wrong, creating the
      *  instance, device, surface, swapchain or EGL context failed, a required feature is missing at run time)
@@ -330,14 +378,21 @@ public final class Launch {
         State.update(activity, State.launch(distribution.id), values -> {
             values.remove("failed");
             values.remove("failedTime");
+            values.remove("storageFailure");
         });
     }
 
     static void recordFailure(File dir, String distribution, String reason) {
+        recordFailure(dir, distribution, reason, false);
+    }
+
+    private static void recordFailure(File dir, String distribution, String reason, boolean storage) {
         String text = reason == null || reason.trim().isEmpty() ? "?" : reason.trim().replace('\n', ' ');
         State.update(dir, State.launch(distribution), values -> {
             values.setProperty("failed", text);
             values.setProperty("failedTime", Long.toString(System.currentTimeMillis()));
+            if (storage) values.setProperty("storageFailure", "1");
+            else values.remove("storageFailure");
         });
     }
 

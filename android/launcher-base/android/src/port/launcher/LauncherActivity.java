@@ -68,8 +68,11 @@ public final class LauncherActivity extends Activity {
     private int touchSequence;
     private final Set<Integer> refreshPending = new LinkedHashSet<>();
     private static final class FileStatus {
+        final Set<File> unpacked = new LinkedHashSet<>();
         final java.util.Set<Spec.Distribution> ready = new java.util.HashSet<>();
         final java.util.Map<Spec.Part, List<String>> missing = new java.util.HashMap<>();
+        final Set<Spec.Part> unavailableArchives = new java.util.HashSet<>();
+        List<File> downloads = java.util.Collections.emptyList();
         String conflict;
     }
     private FileStatus installed = new FileStatus();
@@ -179,6 +182,7 @@ public final class LauncherActivity extends Activity {
                 if (!folder.isDirectory() && !folder.mkdirs()) android.util.Log.i("Launcher", "folder not made yet: " + folder);
             }
             inspectFiles(files);
+            for (File folder : files.unpacked) Install.backfillNoMedia(this, folder);
             return interrupted;
         }, interrupted -> {
             installed = files;
@@ -331,13 +335,18 @@ public final class LauncherActivity extends Activity {
             boolean complete = true;
             for (Spec.Part p : d.parts) {
                 File folder = Install.folder(this, spec, d, p);
-                boolean mounted = !Install.mount(this, d, p).isEmpty()
-                    && new File(State.folder(this), "mount-" + d.id + "-" + p.id + ".zmi").isFile();
+                String archive = Install.mount(this, d, p);
+                boolean mounted = !archive.isEmpty();
+                if (mounted && !Install.archiveAvailable(this, d, p, archive)) {
+                    result.unavailableArchives.add(p);
+                    complete = false;
+                }
                 List<String> absent = mounted ? new ArrayList<>() : new ArrayList<>(Install.missing(p, folder));
                 if (Install.ambiguous(this, spec, d, p))
                     absent.add(0, Texts.t(this, Texts.GROUP_PICK) + " " + Install.legacyFolders(this, spec, p));
                 boolean directory = folder.isDirectory();
-                if (absent.isEmpty() && (directory || mounted)) absent.addAll(extraMissing(d, p));
+                if (!mounted && absent.isEmpty() && directory) absent.addAll(extraMissing(d, p));
+                if (archive.isEmpty() && directory && absent.isEmpty()) result.unpacked.add(folder);
                 result.missing.put(p, absent);
                 complete &= absent.isEmpty() && (mounted || directory);
                 if (result.conflict == null && directory)
@@ -345,6 +354,8 @@ public final class LauncherActivity extends Activity {
             }
             if (complete) result.ready.add(d);
         }
+        if (result.ready.size() < spec.distributions.size())
+            result.downloads = Install.downloadArchives(downloadsFolder(), spec.downloadArchivePrefix);
     }
 
     private void rescanFiles() {
@@ -357,6 +368,7 @@ public final class LauncherActivity extends Activity {
             if (initializing) { scanAgain = false; return; }
             if (scanAgain) { scanAgain = false; rescanFiles(); return; }
             boolean unchanged = result.ready.equals(installed.ready) && result.missing.equals(installed.missing)
+                && result.unavailableArchives.equals(installed.unavailableArchives) && result.downloads.equals(installed.downloads)
                 && java.util.Objects.equals(result.conflict, installed.conflict);
             boolean found = !ready(selected) && result.ready.contains(selected);
             installed = result;
@@ -717,9 +729,11 @@ public final class LauncherActivity extends Activity {
         List<TextView> actions = new ArrayList<>();
         if (section == Texts.GAME_FILES) {
             actions.add(recoveryButton(Texts.FOLDER, () -> pickFolder(selected)));
-            actions.add(recoveryButton(Texts.OTHER_ARCHIVE, () -> pick(Pickers.ZIP, ASK_ZIP, null)));
+            actions.add(recoveryButton(Texts.OTHER_ARCHIVE, this::pickArchive));
         } else if (section == Texts.TEXTURES) {
             actions.add(recoveryButton(Texts.RETRY_CHECK, this::rescanTextures));
+            if (text.startsWith(Texts.t(this, Texts.ARCHIVE_UNAVAILABLE)))
+                actions.add(recoveryButton(Texts.OTHER_ARCHIVE, this::pickArchive));
         } else if (section == Texts.SPACE) {
             actions.add(recoveryButton(Texts.RETRY_CHECK, this::scanCleanup));
         } else if (section == Texts.ABOUT) {
@@ -787,10 +801,16 @@ public final class LauncherActivity extends Activity {
 
     /* ------------------------------------------------------- permissions */
 
-    private boolean needsAllFiles() {
+    private boolean needsAllFiles() { return needsAllFiles(selected); }
+
+    private boolean needsAllFiles(Spec.Distribution distribution) {
         if (!spec.allFilesAccess) return false;
-        for (Spec.Distribution d : spec.distributions)
-            for (Spec.Part p : d.parts) if (!Storage.own(this, Install.folder(this, spec, d, p))) return true;
+        for (Spec.Part p : distribution.parts) {
+            String archive = Install.mount(this, distribution, p);
+            if (archive.startsWith("content:")) continue;
+            File source = archive.isEmpty() ? Install.folder(this, spec, distribution, p) : new File(archive);
+            if (!Storage.own(this, source)) return true;
+        }
         return false;
     }
 
@@ -858,16 +878,22 @@ public final class LauncherActivity extends Activity {
             if (d == selected) attach(card, notice(Texts.PLAY));
             /* By the package manager: loading the game's class here would load its native library. */
             boolean present = Launch.present(this, d);
-            boolean access = !needsAllFiles() || Storage.allFiles(this);
+            boolean access = !needsAllFiles(d) || Storage.allFiles(this);
             boolean ready = !initializing && present && access && ready(d);
             boolean running = Launch.running(this, d);
+            boolean chooseFiles = d == selected && present && !ready(d) && !running && !initializing && !scanningFiles
+                && !spec.downloadArchivePrefix.isEmpty();
             String status;
             if (!present) status = Texts.t(this, Texts.NOT_IN_BUILD);
             else if (initializing || scanningFiles || (gpu == null && needsGpu(d))) status = Texts.t(this, Texts.CHECKING);
             else if (ready) status = Texts.t(this, Texts.READY);
+            else if (d.parts.stream().anyMatch(installed.unavailableArchives::contains))
+                status = Texts.t(this, Texts.ARCHIVE_UNAVAILABLE);
+            else if (chooseFiles) status = Texts.t(this, Texts.CHOOSE_GAME_FILES);
             else if (!access) status = Texts.t(this, Texts.NEEDS_FILES_ACCESS);
             else status = Texts.fmt(this, Texts.MISSING, missingSummary(d)) + "\n" + Texts.t(this, Texts.CHOOSE_GAME_FILES);
             card.addView(ui.label(status, 13, ready ? ui.good : ui.muted));
+            if (chooseFiles) addGameDataActions(card, d);
             String refused = running ? null : Launch.refusal(this, d);
             String failed = running ? null : Renderers.failed(this, d);
             /* The game said its renderer failed: within the rules the offer (rendererFailureOffer) replaces the
@@ -875,6 +901,11 @@ public final class LauncherActivity extends Activity {
             RendererFailure rendererFailure = running ? null : RendererFailure.last(this, spec, d);
             if (refused != null) {
                 card.addView(ui.label(Texts.fmt(this, Texts.REFUSED, refused), 13, ui.error));
+                if ("1".equals(State.get(this, State.launch(d.id), "storageFailure", "")))
+                    card.addView(ui.buttons(recoveryButton(Texts.STORAGE_SETTINGS, () -> {
+                        if (Build.VERSION.SDK_INT >= 30) Storage.requestAllFiles(this, ASK_PERMISSION);
+                        else Storage.appSettings(this);
+                    })));
             } else if (rendererFailure != null && rendererFailure.inRules) {
                 Spec.Mode mode = spec.mode(rendererFailure.renderer);
                 card.addView(ui.label(Texts.fmt(this, Texts.RF_NOTE, mode != null ? rendererTitle(mode) : rendererFailure.renderer,
@@ -891,12 +922,14 @@ public final class LauncherActivity extends Activity {
                 String exit = Launch.lastExit(this, d);
                 if (exit != null) card.addView(ui.label(Texts.t(this, Texts.LAST_CRASH) + " · " + exit, 13, ui.error));
             }
-            TextView play = ui.button(Texts.t(this, running ? Texts.RETURN : Texts.PLAY), Ui.PRIMARY, d.theme,
-                () -> { if (running && !initializing) Launch.resume(this, d); else play(d); });
-            card.addView(ui.buttons(play));
-            Ui.enable(play, ((initializing || scanningFiles) && present && access && busy == null && !Work.blocksPlay()) ||
-                (playReady() && (ready || running) && (running || gpu != null || !needsGpu(d))));
-            if (ready || running) ui.attention(play, true);
+            if (!chooseFiles) {
+                TextView play = ui.button(Texts.t(this, running ? Texts.RETURN : Texts.PLAY), Ui.PRIMARY, d.theme,
+                    () -> { if (running && !initializing) Launch.resume(this, d); else play(d); });
+                card.addView(ui.buttons(play));
+                Ui.enable(play, ((initializing || scanningFiles) && present && access && busy == null && !Work.blocksPlay()) ||
+                    (playReady() && (ready || running) && (running || gpu != null || !needsGpu(d))));
+                if (ready || running) ui.attention(play, true);
+            }
             if (idle && spec.distributions.size() > 1) card.setOnClickListener(v -> {
                 if (selected != d) {
                     note(Texts.PLAY, null, false);
@@ -941,6 +974,7 @@ public final class LauncherActivity extends Activity {
             refresh(Texts.PLAY, Texts.GAME_FILES, Texts.RENDERER, Texts.OPTIONS, Texts.TEXTURES, Texts.SPACE);
         }
         if (needsAllFiles() && !Storage.allFiles(this)) { Storage.requestAllFiles(this, ASK_PERMISSION); return; }
+        if (!ready(d)) return;
         if (spec.localNetwork && unasked(Storage.LOCAL_NETWORK, "asked.lan")) { explainLan(d); return; }
         Spec.Option offer = offerDue(d);
         if (offer != null) { offerOption(d, offer); return; }
@@ -1168,6 +1202,10 @@ public final class LauncherActivity extends Activity {
         StringBuilder message = new StringBuilder(Texts.fmt(this,
             RendererFailure.LOST.equals(failure.kind) ? Texts.RF_LOST : Texts.RF_START, failedTitle));
         if (!failure.reason.isEmpty()) message.append("\n\n").append(Texts.fmt(this, Texts.RF_DETAIL, failure.reason));
+        if (failure.sincePresent >= 0)
+            message.append("\n(").append(failure.kind).append(", ").append(failure.renderer)
+                .append(", ").append(failure.sincePresent).append(" ms after the first frame)");
+        else message.append("\n(").append(failure.kind).append(", ").append(failure.renderer).append(", before the first frame)");
         String nextTitle = next == null ? null : rendererTitle(next.mode);
         message.append("\n\n").append(next == null ? Texts.t(this, Texts.RF_NONE) : Texts.fmt(this, Texts.RF_OFFER, nextTitle));
         rendererFailureShowing = true;
@@ -1319,6 +1357,8 @@ public final class LauncherActivity extends Activity {
                     + (d.parts.size() > 1 ? " — " + Texts.of(this, p.title) : ""), 15, ui.text));
             /* The folder once; a fixed part says so without repeating it. */
             card.addView(ui.label(mount.isEmpty() ? folder.getPath() : Uri.decode(mount), 12, ui.muted));
+            if (installed.unavailableArchives.contains(p))
+                card.addView(ui.label(Texts.t(this, Texts.ARCHIVE_UNAVAILABLE), 12, ui.error));
             if (!missing.isEmpty()) {
                 String list = missing.size() > 4 ? String.join(", ", missing.subList(0, 4)) + "…" : String.join(", ", missing);
                 card.addView(ui.label(folder.isDirectory() ? Texts.fmt(this, Texts.MISSING, list) : Texts.t(this, Texts.NOT_FOUND_YET), 12, ui.error));
@@ -1337,7 +1377,7 @@ public final class LauncherActivity extends Activity {
         TextView folder = ui.button(Texts.t(this, fixed ? Texts.IMPORT_FOLDER : Texts.FOLDER), Ui.SECONDARY,
             () -> pickFolder(selected));
         TextView archive = ui.button(Texts.t(this, fixed ? Texts.IMPORT_ARCHIVE : Texts.ARCHIVE), Ui.SECONDARY,
-            () -> pick(Pickers.ZIP, ASK_ZIP, null));
+            this::pickArchive);
         card.addView(ui.buttons(folder, archive));
         boolean canPick = busy == null && !Work.busy() && !finishAfterLaunch;
         Ui.enable(folder, canPick);
@@ -1365,6 +1405,39 @@ public final class LauncherActivity extends Activity {
             String name = Pickers.disabledPackage();
             if (picker == Pickers.DISABLED && name != null)
                 card.addView(ui.buttons(ui.button(Texts.t(this, Texts.ENABLE), Ui.QUIET, () -> Pickers.openSettings(this, name))));
+        }
+    }
+
+    private File downloadsFolder() {
+        return android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS);
+    }
+
+    private void pickArchive() {
+        pick(Pickers.ZIP, ASK_ZIP, spec.downloadArchivePrefix.isEmpty() ? null : downloadsFolder());
+    }
+
+    private void addGameDataActions(LinearLayout card, Spec.Distribution d) {
+        List<File> archives = installed.downloads;
+        if (archives.size() == 1)
+            card.addView(ui.label(Texts.fmt(this, Texts.FOUND_DOWNLOAD_ARCHIVE, archives.get(0).getName()), 13, ui.text));
+        int action = archives.isEmpty() ? Texts.CHOOSE_ZIP : archives.size() == 1 ? Texts.USE_DOWNLOAD_ARCHIVE : Texts.CHOOSE_DOWNLOAD_ARCHIVE;
+        TextView archive = ui.button(Texts.t(this, action), Ui.PRIMARY, d.theme, this::chooseGameArchive);
+        card.addView(ui.buttons(archive));
+        Ui.enable(archive, idle());
+        if (!archives.isEmpty()) card.addView(ui.buttons(recoveryButton(Texts.OTHER_ARCHIVE, this::pickArchive)));
+    }
+
+    private void chooseGameArchive() {
+        if (!idle()) return;
+        List<File> archives = installed.downloads;
+        if (archives.isEmpty()) pickArchive();
+        else if (archives.size() == 1) readArchive(null, archives.get(0));
+        else {
+            String[] names = archives.stream().map(File::getName).toArray(String[]::new);
+            ui.show(ui.dialog().setTitle(Texts.t(this, Texts.CHOOSE_DOWNLOAD_ARCHIVE))
+                .setItems(names, (dlg, which) -> readArchive(null, archives.get(which)))
+                .setNeutralButton(Texts.t(this, Texts.OTHER_ARCHIVE), (dlg, which) -> pickArchive())
+                .setNegativeButton(Texts.t(this, Texts.CANCEL), null));
         }
     }
 
@@ -1673,9 +1746,7 @@ public final class LauncherActivity extends Activity {
     }
 
     private File defaultTarget(Install.ArchivePart part) {
-        File folder = spec.resolve(this, part.part.folder);
-        if (part.part.fixed) return folder;
-        return Install.present(part.part, folder) || !folder.exists() ? folder : Install.target(folder.getParentFile(), folder.getName());
+        return Install.defaultImportTarget(this, spec, part.part);
     }
 
     /** Each part's default folder, no two parts of the import in the same one. */
@@ -1734,21 +1805,26 @@ public final class LauncherActivity extends Activity {
         File file = pendingFile;
         pendingZip = null;
         pendingPlan = null;
-        if (uri != null && file == null) {
+        String source;
+        if (uri != null) {
             try {
                 getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                source = uri.toString();
             } catch (SecurityException e) {
-                closeQuietly(zip);
-                error(Texts.t(this, Texts.E_REMOTE));
-                return;
+                if (file == null || !file.canRead()) {
+                    closeQuietly(zip);
+                    error(Texts.t(this, Texts.E_REMOTE));
+                    return;
+                }
+                source = file.getAbsolutePath();
             }
-        }
-        String source = file != null ? file.getAbsolutePath() : uri.toString();
-        File index = new File(State.folder(this), "mount-" + part.distribution.id + "-" + part.part.id + ".zmi");
+        } else source = file.getAbsolutePath();
+        String mountedSource = source;
+        File index = Install.archiveIndex(this, part.distribution, part.part);
         File sidecar = new File(State.folder(this), "mount-" + part.distribution.id + "-" + part.part.id);
         startJob(new MountJob(zip, part, index, sidecar, () -> State.update(this, State.CHOICES, values -> {
             values.setProperty(Install.key(part.distribution, part.part), sidecar.getAbsolutePath());
-            values.setProperty(Install.key(part.distribution, part.part) + ".mount", source);
+            values.setProperty(Install.key(part.distribution, part.part) + ".mount", mountedSource);
         })));
     }
 
@@ -2006,11 +2082,12 @@ public final class LauncherActivity extends Activity {
                     for (String format : spec.etc2Formats) if (!formats.contains(format)) formats.add(format);
                     for (String format : spec.astcFormats) if (!formats.contains(format)) formats.add(format);
                 }
-                Long caps = s.mode.vulkanKind() ? TextureFormats.vulkan(probe, s.mode.driverKey()) : gpu.formats;
+                Long caps = Launch.textureCaps(this, s.mode, gpu);
                 android.text.SpannableStringBuilder text = new android.text.SpannableStringBuilder();
                 if (s.reason != null && !s.reason.isEmpty()) text.append(s.reason).append('\n');
                 int from = text.length();
-                text.append(RendererInfo.textures(this, caps, formats, originals));
+                boolean decodes = hooks.decodesOriginalTextures(s.mode.id);
+                text.append(RendererInfo.textures(this, caps, formats, originals, decodes, !s.mode.vulkanKind() && gpu.atc));
                 /* All of the game's formats: that line in the base's green. */
                 if (RendererInfo.allSupported(caps, originals))
                     text.setSpan(new android.text.style.ForegroundColorSpan(ui.good), from, text.length(), 0);
@@ -2021,6 +2098,8 @@ public final class LauncherActivity extends Activity {
                 if (warning != null) text.append('\n').append(warning);
                 hint = text;
             }
+            String[] labels = rendererLabels(s.mode);
+            if (labels != null) hint = labels[1] + (hint == null || hint.length() == 0 ? "" : "\n" + hint);
             card.addView(ui.choice(rendererTitle(s.mode, probe), hint, s.mode.id.equals(chosen), s.available, !s.available ? null : () -> {
                 Renderers.choose(this, selected, hooks, s.mode.id);
                 refresh(Texts.RENDERER, Texts.TEXTURES, Texts.PLAY);
@@ -2056,8 +2135,16 @@ public final class LauncherActivity extends Activity {
     }
 
     private String rendererTitle(Spec.Mode mode, java.util.Map<String, String> probe) {
+        String[] labels = rendererLabels(mode);
+        if (labels != null) return labels[0];
         return RendererInfo.title(mode.kind, mode.title, Texts.t(this, Texts.VK_SYSTEM),
             gpu == null ? 0 : gpu.gles, gpu == null ? 0 : gpu.vulkan, probe);
+    }
+
+    /** Keep every other port's renderer presentation unchanged. */
+    private String[] rendererLabels(Spec.Mode mode) {
+        if (!"org.bioshock2.port.LauncherHooks".equals(spec.hooks) || !"auto".equals(mode.id)) return null;
+        return hooks.rendererLabels(this, mode.id, gpu == null ? "" : gpu.renderer);
     }
 
     private void driverControls(LinearLayout card, VulkanDriver driver, int request) {
@@ -2248,6 +2335,8 @@ public final class LauncherActivity extends Activity {
                                 dialog.dismiss();
                                 selectOption(o, o.choices.get(which));
                             }).setNegativeButton(Texts.t(this, Texts.CANCEL), null))));
+                    String hint = Texts.of(this, o.hint);
+                    if (!hint.isEmpty()) card.addView(ui.label(hint, 13, ui.muted));
                     continue;
                 }
                 card.addView(ui.label(Texts.of(this, o.title), 15, ui.text));
@@ -2284,7 +2373,7 @@ public final class LauncherActivity extends Activity {
         boolean[] checked = new boolean[fields.length];
         int[] mask = {HudField.read(this, mode)};
         for (HudField field : fields) {
-            names[field.ordinal()] = field.title[Texts.column(this)];
+            names[field.ordinal()] = Texts.pick(Texts.column(this), field.title);
             checked[field.ordinal()] = field.in(mask[0]);
         }
         return ui.show(ui.dialog().setTitle(Texts.t(this, Texts.HUD_SETTINGS))
@@ -2507,11 +2596,14 @@ public final class LauncherActivity extends Activity {
         Spec.Part part = distribution.parts.get(0);
         String mount = Install.mount(this, distribution, part);
         if (mount.isEmpty()) return operation.run(null, -1);
-        File index = new File(State.folder(this), "mount-" + distribution.id + "-" + part.id + ".zmi");
-        try (ParcelFileDescriptor fd = mount.startsWith("content:")
-                ? getContentResolver().openFileDescriptor(Uri.parse(mount), "r")
-                : ParcelFileDescriptor.open(new File(mount), ParcelFileDescriptor.MODE_READ_ONLY)) {
-            if (fd == null) throw new IOException("Cannot open game archive");
+        File index = Install.archiveIndex(this, distribution, part);
+        ParcelFileDescriptor descriptor;
+        try {
+            descriptor = Install.openArchive(this, mount);
+        } catch (IOException | SecurityException failure) {
+            throw new IOException(Texts.t(this, Texts.ARCHIVE_UNAVAILABLE), failure);
+        }
+        try (ParcelFileDescriptor fd = descriptor) {
             return operation.run(index, fd.getFd());
         }
     }
@@ -2942,11 +3034,16 @@ public final class LauncherActivity extends Activity {
             codes.add(code);
             names.add(new java.util.Locale(code).getDisplayLanguage(new java.util.Locale(code)));
         }
-        ui.show(ui.dialog().setTitle(Texts.t(this, Texts.LANGUAGE)).setItems(names.toArray(new String[0]), (d, which) -> {
-            State.put(this, State.CHOICES, "language", codes.get(which));
-            Texts.reset();
-            recreate();
-        }));
+        String current = State.get(this, State.CHOICES, "language", "");
+        int checked = Math.max(0, codes.indexOf(current));
+        ui.show(ui.dialog().setTitle(Texts.t(this, Texts.LANGUAGE))
+            .setSingleChoiceItems(names.toArray(new String[0]), checked, (d, which) -> {
+                d.dismiss();
+                if (which == checked) return;
+                State.put(this, State.CHOICES, "language", codes.get(which));
+                Texts.reset();
+                recreate();
+            }));
     }
 
     /** License texts the APK carries: port.json "licenses" (asset files with their titles, and

@@ -10,6 +10,25 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
+/* This file is linked into the small app DSO as well as the late runtime.
+ * Only the app owns early reservations; its DF_1_GLOBAL export serves dlopen. */
+#ifdef FP_GAME_RUNTIME
+#include "guest_ranges.h"
+static fp_guest_range app_guest_ranges[]=FP_GUEST_RANGES;
+__attribute__((constructor(101))) static void reserve_guest_ranges_early(void) {
+    for (size_t i=0;i<sizeof(app_guest_ranges)/sizeof(app_guest_ranges[0]);++i)
+        fp_range_reserve(&app_guest_ranges[i]);
+    /* Do not abort before native.log is connected. Claim retries and reports maps. */
+}
+__attribute__((visibility("default")))
+void *fp_app_claim_guest_range(uintptr_t base,size_t size,char *error,size_t capacity) {
+    for (size_t i=0;i<sizeof(app_guest_ranges)/sizeof(app_guest_ranges[0]);++i)
+        if (base==app_guest_ranges[i].base)
+            return fp_range_claim(&app_guest_ranges[i],base,size,error,capacity);
+    errno=EINVAL; fp_range_report(base,size,error,capacity); return MAP_FAILED;
+}
+#endif
+
 static pthread_once_t once = PTHREAD_ONCE_INIT;
 static zm_mount *mount;
 static int archive_fd = -1;

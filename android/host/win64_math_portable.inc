@@ -8,8 +8,8 @@ static int portable_math_call(CPU *c,const char *name){
     uint64_t x=wide?c->xmm[0].u64[0]:c->xmm[0].u32[0],y=wide?c->xmm[1].u64[0]:c->xmm[1].u32[0];
     uint64_t sign=wide?UINT64_C(0x8000000000000000):UINT64_C(0x80000000),minimum=wide?UINT64_C(0x10000000000000):UINT64_C(0x800000);
     unsigned binary=kind==5||kind==6||kind==7||kind==11;
-    if((x&~sign)&&(x&~sign)<minimum){if(c->mxcsr&64u)x&=sign;else flags|=2;}
-    if(binary&&(y&~sign)&&(y&~sign)<minimum){if(c->mxcsr&64u)y&=sign;else flags|=2;}
+    if((x&~sign)&&(x&~sign)<minimum){if(c->mxcsr&64u)x&=sign;else if(kind!=6&&kind!=11)flags|=2;}
+    if(binary&&(y&~sign)&&(y&~sign)<minimum){if(c->mxcsr&64u)y&=sign;else if(kind!=6&&kind!=11)flags|=2;}
     int saved_errno=errno,native_errno;uint64_t result=0;
 #if defined(__aarch64__)
     uint64_t control,status,actual;
@@ -45,8 +45,9 @@ static int portable_math_call(CPU *c,const char *name){
     uint64_t magnitude=result&~sign,inf=wide?UINT64_C(0x7ff0000000000000):UINT64_C(0x7f800000);
     unsigned nan_input=(x&~sign)>inf||(binary&&(y&~sign)>inf);
     if(native_errno==EDOM||((flags&1)&&!nan_input))win64_stdio_set_errno(33);
-    else if(native_errno==ERANGE||(flags&12))win64_stdio_set_errno(34);
-    if((flags&1)&&magnitude>inf)result|=sign;
+    else if(native_errno==ERANGE||(kind!=6&&(flags&12)))win64_stdio_set_errno(34);
+    /* Signaling input NaNs keep their sign and payload after quieting. */
+    if((flags&1)&&magnitude>inf&&!nan_input)result|=sign;
     if((c->mxcsr&32768u)&&magnitude&&magnitude<minimum){result&=sign;flags|=48;}
     if(flags&~((c->mxcsr>>7)&63u))stop("unmasked guest floating-point exception is unsupported");
     c->mxcsr|=flags;if(wide)c->xmm[0].u64[0]=result;else c->xmm[0].u32[0]=(uint32_t)result;return 1;

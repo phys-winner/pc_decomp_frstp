@@ -46,6 +46,7 @@ final class RendererFailure {
 
     final long pid, time, sincePresent;
     final String kind, renderer, reason;
+    String diagnostics = "";
     /** Set by last(): within the rules above (the offer applies); answered: the player saw it. */
     boolean inRules, answered;
 
@@ -98,8 +99,12 @@ final class RendererFailure {
         }
         String kind = values.getProperty("kind", "");
         if (!START.equals(kind) && !LOST.equals(kind)) return null;
-        return new RendererFailure(State.getLong(values, "pid", 0), kind, values.getProperty("renderer", "").trim(),
+        RendererFailure failure = new RendererFailure(State.getLong(values, "pid", 0), kind, values.getProperty("renderer", "").trim(),
             State.getLong(values, "time_ms", 0), State.getLong(values, "since_present_ms", -1), values.getProperty("reason", "").trim());
+        StringBuilder context = new StringBuilder();
+        for (String entry : lines) if (entry.startsWith("RDVK_LOST_CONTEXT ")) context.append(entry).append("\n");
+        failure.diagnostics = context.toString();
+        return failure;
     }
 
     static RendererFailure read(File file) {
@@ -116,6 +121,7 @@ final class RendererFailure {
 
     RendererFailure withRenderer(String id) {
         RendererFailure copy = new RendererFailure(pid, kind, id, time, sincePresent, reason);
+        copy.diagnostics = diagnostics;
         copy.inRules = inRules;
         copy.answered = answered;
         return copy;

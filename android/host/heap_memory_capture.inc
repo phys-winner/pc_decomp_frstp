@@ -1,3 +1,4 @@
+#include "native_worker.h"
 /* Opt-in, in-process diagnostics: no root, ptrace or run-as access is required. */
 #ifdef __ANDROID__
 #include "memory_capture.h"
@@ -124,6 +125,7 @@ static unsigned fp_mem_request(void) {
     char* end;unsigned long n=strtoul(text,&end,10);return *end||n>UINT32_MAX?0:(unsigned)n;
 }
 static void* fp_mem_capture_worker(void* unused) {
+    fp_native_worker("memory-capture", 1);
     (void)unused;pthread_setname_np(pthread_self(),"fp-mem-capture");setpriority(PRIO_PROCESS,gettid(),10);unsigned last=0;
     for(;;){unsigned request=fp_mem_request();
         if(request&&request!=last){

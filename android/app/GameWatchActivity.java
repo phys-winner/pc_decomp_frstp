@@ -119,7 +119,8 @@ public final class GameWatchActivity extends Activity {
             || reason == ApplicationExitInfo.REASON_USER_STOPPED
             || reason == ApplicationExitInfo.REASON_PACKAGE_UPDATED
             || reason == ApplicationExitInfo.REASON_PACKAGE_STATE_CHANGE
-            || (reason == ApplicationExitInfo.REASON_EXIT_SELF && info.getStatus() == 0);
+            || (reason == ApplicationExitInfo.REASON_EXIT_SELF && info.getStatus() == 0)
+            || CrashReport.userRemovedTask(reason, info.getStatus(), info.getDescription());
     }
 
     private boolean report() {
@@ -233,6 +234,11 @@ public final class GameWatchActivity extends Activity {
                 String traceError = "\nAndroid trace: " + error;
                 text.append(traceError);
                 clipboard.append(CrashReport.shorten(traceError, 320));
+            }
+            String rendererContext = FrostpunkHooks.rendererFailureDiagnostics(this, distribution);
+            if (!rendererContext.isEmpty()) {
+                text.append("\n\n--- Renderer failure context ---\n").append(rendererContext);
+                clipboard.append("\n\n--- Renderer failure context ---\n").append(rendererContext);
             }
             for (String name : new String[] {"render.log", "native.log"}) {
                 text.append("\n\n--- ").append(name).append(" ---\n");

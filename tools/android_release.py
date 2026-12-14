@@ -69,6 +69,12 @@ def unit_objects(rows):
 
 def link(name):
     data = json.loads(CANONICAL.read_text())
+    # OpenAL is an archive replacement, outside compile_sources' content/header cache.
+    # Rebuild it with its own recipe so source and transitive header edits reach every link.
+    openal = OUT / 'openal'
+    subprocess.run([sys.executable, '-X', 'utf8', '-B', str(ROOT / 'tools/fastlift.py'),
+                    'openal', '--out', str(openal)], check=True)
+    ARCHIVES['build/openal-bridge/libwin64_openal.a'] = str(openal / 'host/win64_openal.o')
     host = compile_sources(data['sources'] + EXTRA_HOST)
     game = unit_objects(data['objects'])
     archives = [str(ROOT / ARCHIVES.get(a, a)) for a in data['archives']]

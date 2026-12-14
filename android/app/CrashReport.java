@@ -31,11 +31,19 @@ import java.util.regex.Pattern;
 final class CrashReport {
     private static final Pattern DIAGNOSTIC = Pattern.compile(
         "(?i)^(?:(?:error|fatal|warn(?:ing)?):|STOP\\b|RDVK_CRASH (?:signal=|fault\\b|lr\\b|#0[0-3]\\b)|FP_HANG(?:_STACK)?\\b"
-        + "|FROSTPUNK_VULKAN_DRIVER\\b|(?:first present|present|acquire|(?:native vulkan )?swapchain create) result=-)"
+        + "|\\[cores\\]|RDVK_LOST_CONTEXT\\b|FROSTPUNK_VULKAN_DRIVER\\b|(?:first present|present|acquire|(?:native vulkan )?swapchain create) result=-)"
         + "|\\b(?:VK_ERROR_[A-Z_]+|SIGSEGV|SIGABRT|SIGBUS|LOW_MEMORY|device lost|out of (?:device |host )?memory)\\b");
     private static final Pattern LOG_TIMESTAMP = Pattern.compile("^\\d+\\s+");
 
     private CrashReport() { }
+
+    /** A task removed from recents is not a crash; preserve nonzero statuses and other exits. */
+    static boolean userRemovedTask(int reason, int status, String description) {
+        if (reason != android.app.ApplicationExitInfo.REASON_OTHER || status != 0 || description == null) return false;
+        String text = description.toLowerCase(Locale.ROOT).replace('-', ' ');
+        return text.contains("swipeupclean") || text.contains("remove task") || text.contains("remove by pid");
+    }
+
 
     private static File sharedDirectory() {
         return new File(Environment.getExternalStorageDirectory(), "Frostpunk");
@@ -72,10 +80,10 @@ final class CrashReport {
         if (Files.isDirectory(directory.toPath(), LinkOption.NOFOLLOW_LINKS)
                 && Files.isRegularFile(shared.toPath(), LinkOption.NOFOLLOW_LINKS)
                 && shared.lastModified() >= local.lastModified()) {
-            try { return tail(shared, limit); }
+            try { return name.equals("native.log") ? NativeLogHeader.read(shared) + "\n--- native.log tail ---\n" + tail(shared, limit) : tail(shared, limit); }
             catch (IOException unavailable) { if (!local.isFile()) throw unavailable; }
         }
-        return tail(local, limit);
+        return name.equals("native.log") ? NativeLogHeader.read(local) + "\n--- native.log tail ---\n" + tail(local, limit) : tail(local, limit);
     }
 
     static String tail(File file, int limit) throws IOException {
@@ -324,5 +332,42 @@ final class CrashReport {
         default:
             return russian ? "Процесс игры неожиданно завершился" : "Game process stopped unexpectedly";
         }
+    }
+}
+
+/** Bounded memory even for long, appended native logs. The latest APK header starts a session. */
+final class NativeLogHeader {
+    static String read(File file) throws IOException {
+        if (!Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS)) return "";
+        StringBuilder header = new StringBuilder();
+        byte[] line = new byte[8192];
+        int length = 0, lines = 0, bytes = 0;
+        boolean session = false, truncated = false;
+        try (InputStream input = Files.newInputStream(file.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+            byte[] chunk = new byte[8192];
+            for (int count; (count = input.read(chunk)) >= 0;) {
+                for (int i = 0; i < count; ++i) {
+                    int c = chunk[i] & 255;
+                    if (c != '\n') {
+                        if (length < line.length) line[length++] = (byte)c;
+                        else truncated = true;
+                        continue;
+                    }
+                    String text = new String(line, 0, length, StandardCharsets.UTF_8);
+                    if (text.contains("APK_NATIVE_MAIN host_api=")) {
+                        header.setLength(0); lines = 0; bytes = 0; session = true;
+                    }
+                    boolean decision = text.contains("FP_TESSELLATION ") || text.contains("RDVK_ACTIVE ")
+                        || text.contains("FROSTPUNK_VULKAN_DRIVER ");
+                    // Reserve space for decisions that may arrive after a verbose startup.
+                    if (session && !truncated && lines < 60 && bytes + length + 1 <= (decision ? 8192 : 6144)
+                            && (lines < 50 || decision)) {
+                        header.append(text).append('\n'); ++lines; bytes += length + 1;
+                    }
+                    length = 0; truncated = false;
+                }
+            }
+        }
+        return "--- native.log current session startup ---\n" + header;
     }
 }

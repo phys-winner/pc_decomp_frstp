@@ -1713,8 +1713,13 @@ static void dialog_contents(CPU *cpu,uint64_t node,unsigned depth,unsigned *budg
     if(name&&(!strcmp(name,"darken_lefttop")||!strcmp(name,"darken_rightbottom")||strstr(name,"Sequel_splash_illustration")))
         viewport_decoration(cpu,node,width,height);
     /* The Beacon's page (scout deploy slot and the scrolling list of scout units, 391 units) sits
-     * directly in its subpanel, not under EXT_TAB_: its scout list ran below the frame. */
-    if(name&&name[0]=='E'&&(!strncmp(name,"EXT_TAB_",8)||!strcmp(name,"EXT_EXPEDITION_BUILDING_PANEL")))selection_tab_fit(cpu,node);
+     * directly in its subpanel, not under EXT_TAB_: its scout list ran below the frame.
+     * The Fall of Winterhome's Evacuation Center page (Dreadnought status, transport composition,
+     * form/send buttons) and the other building pages that sit directly in a subpanel are fitted the
+     * same way; selection_tab_fit only shrinks a page that overflows the frame. */
+    if(name&&name[0]=='E'&&(!strncmp(name,"EXT_TAB_",8)||!strcmp(name,"EXT_EXPEDITION_BUILDING_PANEL")
+       ||!strcmp(name,"EXT_EVACUATION_CENTER_PANEL")||!strcmp(name,"EXT_TRAIN_DEPOT_PANEL")
+       ||!strcmp(name,"EXT_GENERATOR_CONSTRUCTION_PANEL")||!strcmp(name,"EXT_STATUE_PANEL")))selection_tab_fit(cpu,node);
     if(rd64(node)==GVA(0x141DED7D8)){
         // Tutorial pages stay a fitted PC dialog (scale 0.5); their paragraphs live in a scroll pane, so a
         // larger font only adds lines.  Section tabs and headers keep their authored size.

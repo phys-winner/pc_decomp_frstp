@@ -91,7 +91,7 @@ def seed_inputs():
 
 def header_digest():
     h = hashlib.sha256()
-    for d in INCLUDES:
+    for d in INCLUDES + ['android/vulkan']:   # host sources include some of its headers by path
         for p in sorted((ROOT / d).glob('*.h')) + sorted((ROOT / d).glob('*.inc')):
             h.update(p.name.encode() + sha(p).encode())
     return h.hexdigest()
@@ -237,7 +237,7 @@ def build_dex():
     profile_source.write_text((ROOT / 'android/app/PortProfile.java').read_text(encoding='utf-8')
                               .replace('com.frostpunk.staticrecomp.probe', package), encoding='utf-8')
     sources.append(profile_source)
-    for name in ('GameWatchActivity', 'CrashReport', 'TextInputDialog', 'DebugCommands'):
+    for name in ('GameWatchActivity', 'CrashReport', 'TextInputDialog', 'FrameLimitDialog', 'DebugCommands'):
         target = work / ('src/%s.java' % name)
         target.write_text((ROOT / ('android/app/%s.java' % name)).read_text(encoding='utf-8')
                           .replace('com.frostpunk.staticrecomp.probe', package), encoding='utf-8')
@@ -291,6 +291,7 @@ def build_apk(base):
     extra.update({'assets/licenses/' + p.name: (p, zipfile.ZIP_DEFLATED) for p in (GPU_RUNTIME / 'licenses').iterdir()})
     extra['assets/licenses/Turnip-origin.json'] = (ROOT / 'reference/turnip-android/provenance.json', zipfile.ZIP_DEFLATED)
     extra['assets/licenses/FSR1.txt'] = (ROOT / 'reference/fsr1/license.txt', zipfile.ZIP_DEFLATED)
+    extra['assets/licenses/SGSR1.txt'] = (ROOT / 'reference/sgsr1/LICENSE', zipfile.ZIP_DEFLATED)
     extra['assets/licenses/stb.txt'] = (ROOT / 'reference/goldberg/stb/LICENCE', zipfile.ZIP_DEFLATED)
     public_game = work / 'game-data-contract.json'
     game_input = assets.get('game-data-contract.json')

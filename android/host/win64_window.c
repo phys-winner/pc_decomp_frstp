@@ -356,7 +356,12 @@ static uint32_t button_parameter(uint32_t meta) {return mouse_buttons|((meta&AME
 static int32_t coordinate(float value,float scale) {
     double result=(double)value*scale;if(!isfinite(result) || result<INT32_MIN || result>INT32_MAX)window_stop("Android input coordinate");return (int32_t)floor(result+.5);
 }
+extern void fp_frame_activity(void) __attribute__((weak));
+extern void fp_city_input(void) __attribute__((weak));
 static void accept_event(const FrostpunkAndroidEvent *event) {
+    /* On the pump thread, so the frame pacer hears of a key or the pointer while the game waits for a frame. */
+    if(fp_frame_activity&&(event->type==FP_ANDROID_KEY||event->type==FP_ANDROID_TEXT||event->type==FP_ANDROID_MOTION||event->type==FP_ANDROID_FOCUS))fp_frame_activity();
+    if(fp_city_input)fp_city_input(); /* every event: the still city is drawn again after it */
     const FrostpunkAndroidHost *host;pthread_mutex_lock(&mutex);host=platform;pthread_mutex_unlock(&mutex);
     ANativeWindow *replacement=NULL;uint64_t generation=0;int width=0,height=0;
     if(event->type==FP_ANDROID_WINDOW && host) {

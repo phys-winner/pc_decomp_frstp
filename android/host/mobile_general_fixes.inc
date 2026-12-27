@@ -119,6 +119,7 @@ static void general_fixes_walk(CPU *cpu,uint64_t node,unsigned depth,unsigned ma
     if(!node||depth>36||!*budget||(rd32(node+0x1e0)&2))return;
     --*budget;const char *name=law_photo_name(node);
     if(name){
+        if(!strcmp(name,"EXT_TECHNOLOGY_PANEL")&&ui_panel_closed(node))return;
         if(!strcmp(name,"SETTING_SLOT_TEXT")&&rd64(node)==GVA(0x141DED7D8)
            &&law_photo_ancestor(node,"EXT_INGAME_MENU_SETTINGS_PANEL"))
             general_setting_fix(cpu,node,(mask&2u)&&fp_port_setting_get(FP_SETTING_UI_SCALE)>100);
@@ -215,11 +216,15 @@ static void general_fixes(CPU *cpu,uint64_t screen){
     int inside=-1;
     if(target&&cursor){float x=(float)point[0]/client[2],y=(float)point[1]/client[3];
         inside=x>=hit.left&&x<=hit.right&&y>=hit.top&&y<=hit.bottom;}
-    c=*cpu;c.rcx=0;c.rdx=0;win64_window_call(&c,"SetCursorPos");
+    /* Park in the left margin, clear of the card and the edge-scroll zone.
+     * The engine interprets (0,0) as a continuous diagonal pan (141A02A60). */
+    if(!cursor||client[2]<16||client[3]<2)return;
+    int32_t x=client[2]/16,y=client[3]/2;
+    c=*cpu;c.rcx=x;c.rdx=y;win64_window_call(&c,"SetCursorPos");
     if(c.rax){
         general_selection_pending=0; /* One real guest hover move, outside the new card. */
-        fprintf(stderr,"FP_UI_Q26_SUPPRESS seq=%u selection_id=%u old_client=%d,%d client=%d,%d deconstruct_id=%u hit_norm=%.5f,%.5f,%.5f,%.5f inside=%d probe=%u parked=0,0\n",
-            ++general_q26_sequence,general_selection_id,point[0],point[1],client[2],client[3],button?rd32(button+0x1e4):0,hit.left,hit.top,hit.right,hit.bottom,inside,general_q26_injected);
+        fprintf(stderr,"FP_UI_Q26_SUPPRESS seq=%u selection_id=%u old_client=%d,%d client=%d,%d deconstruct_id=%u hit_norm=%.5f,%.5f,%.5f,%.5f inside=%d probe=%u parked=%d,%d\n",
+            ++general_q26_sequence,general_selection_id,point[0],point[1],client[2],client[3],button?rd32(button+0x1e4):0,hit.left,hit.top,hit.right,hit.bottom,inside,general_q26_injected,x,y);
     }
 }
 

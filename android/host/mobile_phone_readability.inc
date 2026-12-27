@@ -3,21 +3,49 @@
  * Local enable bits are projected from the shared mobile_ui_fix.inc disable mask.
  * 01 Q4, 02 Q11, 04 Q22, 08 Q29, 10 Q15, 20 Q23, 40 Q28. */
 typedef struct {
-    uint64_t node,type;uint32_t id,live_mark;unsigned active,clip_added,hidden_added,pin,workforce_logged,position_owned;
+    uint64_t node,type;uint32_t id;unsigned active,clip_added,hidden_added,pin,workforce_logged,position_owned;
     float left,top,pin_sx,pin_sy,authored_pos[2];
-    float before[9],after[9],color[4];unsigned color_owned,saved_dock;unsigned char limit,after_limit;
+    float before[9],after[9],color[4];unsigned color_owned,color_known,saved_dock,dock_known,undocked,pinned;unsigned char limit,after_limit,sents[2],follows;
+    float sent[2][6][2];unsigned sent_pass;_Atomic uint64_t moved; /* the place in one value for the two threads, inverted: 0 = none */
 } phone_review_saved;
+/* SetPosition (140EC3FD0) and SetScale (140EC46E0) only queue: the engine's queue thread writes +0xc0 and +0xf0 during the
+ * next pass. Every pass sends the authored value (restore) and then ours, so the live value can be either one at any
+ * time, also after phone_review_restore wrote the authored one. sent holds what we sent last, newest first, [0]
+ * positions and [1] scales: a setter compares with what the queue will leave, not only with what it has done so far, and
+ * phone_review_save never takes a value of ours for an authored one. A few passes after our last command nothing of ours
+ * can arrive any more: then the live value is the engine's, whatever it is. */
+static unsigned phone_review_same(const float a[2],float x,float y){return fabsf(a[0]-x)<.0001f&&fabsf(a[1]-y)<.0001f;}
+static void phone_review_sent(phone_review_saved *s,unsigned pair,float x,float y){
+    float (*sent)[2]=s->sent[pair];s->sent_pass=ui_pass;
+    if(s->sents[pair]&&phone_review_same(sent[0],x,y))return;
+    memmove(sent+1,sent,5*sizeof(*sent));sent[0][0]=x;sent[0][1]=y;if(s->sents[pair]<6)++s->sents[pair];
+}
+static unsigned phone_review_queued(const phone_review_saved *s,unsigned pair,float x,float y){
+    return s->sents[pair]&&!phone_review_same(s->sent[pair][0],x,y);
+}
+static unsigned phone_review_arrived(const phone_review_saved *s){return ui_pass-s->sent_pass>8;}
+/* A record lives as long as its widget: the engine takes living ones off the screen and puts them back later, the rows of a
+ * table (14109A4A0, 141099F90) or a notification (141949A20). Noted again, their phone sizes would become the authored
+ * ones, and what we sent for them would not be known. It never moves, the queue thread writes into it too (moved). */
 static phone_review_saved phone_review_nodes[4096];
-static ui_index_slot phone_review_index[8192];
-static unsigned phone_review_count;
-static unsigned phone_review_placing;
+static ui_index_slot phone_review_spare[8192];
+UI_TABLE(phone_review_table,"review",phone_review_nodes,phone_review_spare);
+static int phone_review_find(uint64_t node){
+    return ui_index_find(atomic_load_explicit(&phone_review_table.index,memory_order_acquire),8191,node,rd32(node+0x1e4));
+}
+static _Thread_local unsigned phone_review_placing; /* a place of ours is written now by this thread, not by the queue */
 static unsigned phone_review_warning_open;
 static uint64_t phone_review_screen;
 static uint32_t phone_review_screen_id;
 static unsigned phone_review_in_layout;
-static uint64_t phone_review_live_screen;
-static unsigned phone_review_gc_epoch,phone_review_gc_pass,phone_review_gc_full_logged;
 static _Atomic unsigned phone_review_dim_enabled;
+/* The widgets this pass owns are a few dozen of about 40000. phone_review_path holds them and their ancestors, noted when a
+ * widget is taken, so that phone_review_restore goes down only where something has to be given back. Entries keep the pass
+ * that noted them; those from before phone_review_path_from, the last pass that gave back, are done with.
+ * phone_review_left counts owned widgets the last complete walk could not reach (another screen, freed): they wait for
+ * another screen or for the complete walk of every 64th pass. */
+static ui_index_slot phone_review_path[16384];
+static unsigned phone_review_path_count,phone_review_path_full,phone_review_path_from,phone_review_owned,phone_review_left;
 static _Atomic float phone_a_story_height=254;
 /* Small dilemma (owner 12-01): keep the phone column layout (title/description/choices at x 295..695),
  * but back it with the AUTHORED ink darkening, stretched over title, description and all choices,
@@ -67,18 +95,6 @@ static void phone_review_backplate(CPU *cpu,float x,float y,float w,float h,floa
 void fp_mobile_ui_backing(CPU *cpu){
     uint64_t node=cpu->rcx;
     const char *name=node?(const char*)(uintptr_t)rd64(node+0x1d8):NULL;
-    if(name&&!strcmp(name,"EFFICIENCY_TEXT")&&applied_scale>=200&&phone_ui_fix(PHONE_A_U15)
-       &&cpu->rdx&&cpu->r8&&rdss(cpu->r8+12)>0){
-        uint64_t parent=rd64(node+0x168);
-        if(parent&&rd64(parent)==GVA(0x141EF4818)&&!(rd32(node+0x30)&0x4002)){
-            /* A 0% gauge paints its entire track black. Give the black glyphs
-             * a plate below the gauge that stays visible for any fill level. */
-            _Alignas(16) float color[4]={.75f,.66f,.45f,.97f};
-            phone_review_backplate(cpu,rdss(node+0xc0)-3,rdss(node+0xc4)+1,
-                                   rdss(node+0x100)+6,14,color);
-        }
-        return;
-    }
     /* Reuse the native pre-body paint callback, but draw a texture-free plate:
      * the illustration's authored gradient has holes at the ends of the lines. */
     if(name&&!strcmp(name,"ciemniawka2")&&applied_scale>100&&phone_ui_fix(PHONE_A_U28)
@@ -140,20 +156,31 @@ static unsigned phone_review_widget(uint64_t node){
              &&!law_photo_ancestor(node,"BUILDING_BUTTON"))))return 0;
     return vt==GVA(0x141D78A60)||vt==GVA(0x141DED7D8)||vt==GVA(0x141DAD740)
         ||vt==GVA(0x141DE0A48)||vt==GVA(0x141D796F8)||vt==GVA(0x141DA2AA8)
-        ||vt==GVA(0x141DA74C8)||vt==GVA(0x141D79F78)||vt==GVA(0x141DE15E0)
-        ||vt==GVA(0x141EF4818); /* building header efficiency group */
+        ||vt==GVA(0x141DA74C8)||vt==GVA(0x141D79F78)||vt==GVA(0x141DE15E0);
 }
 static unsigned phone_review_screen_ready(uint64_t screen){
     return phone_review_node(screen)&&rd64(screen)==GVA(0x141D7B0B0)&&!rd8(screen+0x2d5);
 }
+static phone_review_saved *phone_review_active(uint64_t node){
+    int i=phone_review_find(node);
+    return i>=0&&phone_review_nodes[i].active?&phone_review_nodes[i]:NULL;
+}
+/* The live value now, without waiting for the queue. */
+static void phone_review_live(CPU *cpu,uint64_t node,unsigned pair,float x,float y){
+    if(pair){
+        float scale[4]={x,y,0,1};memcpy((void*)(uintptr_t)(node+0xf0),scale,16);
+        call_value(cpu,UINT64_C(0x140F95A20),node,0);return;
+    }
+    float position[4]={x,y,rdss(node+0xc8),rdss(node+0xcc)};unsigned placing=phone_review_placing;
+    phone_review_placing=1;call(cpu,UINT64_C(0x140F99F00),node,position,0,0,0);phone_review_placing=placing;
+}
 static void phone_review_place(CPU *cpu,uint64_t node,float x,float y){
-    int slot=ui_index_find(phone_review_index,8191,node,rd32(node+0x1e4));
-    if(slot>=0&&phone_review_nodes[slot].active)phone_review_nodes[slot].position_owned=1;
-    if(fabsf(rdss(node+0xc0)-x)<.01f&&fabsf(rdss(node+0xc4)-y)<.01f)return;
+    phone_review_saved *s=phone_review_active(node);if(s)s->position_owned=1;
+    if(fabsf(rdss(node+0xc0)-x)<.01f&&fabsf(rdss(node+0xc4)-y)<.01f&&!(s&&phone_review_queued(s,0,x,y)))return;
     float position[4]={x,y,rdss(node+0xc8),rdss(node+0xcc)};
     unsigned placing=phone_review_placing;phone_review_placing=1;
-    call(cpu,UINT64_C(0x140EC3FD0),node,position,0,0,0);
-    call(cpu,UINT64_C(0x140F99F00),node,position,0,0,0);phone_review_placing=placing;
+    call(cpu,UINT64_C(0x140EC3FD0),node,position,0,0,0);phone_review_placing=placing;
+    phone_review_live(cpu,node,0,x,y);if(s)phone_review_sent(s,0,x,y);
 }
 static void phone_review_size(CPU *cpu,uint64_t node,float w,float h){
     if(!phone_review_widget(node)||!isfinite(w)||!isfinite(h)||w<0
@@ -170,87 +197,79 @@ static void phone_review_size(CPU *cpu,uint64_t node,float w,float h){
     }
 }
 static void phone_review_scale(CPU *cpu,uint64_t node,float sx,float sy){
-    layout_scale(cpu,node,sx,sy);
-    if(fabsf(rdss(node+0xf0)-sx)>.0001f||fabsf(rdss(node+0xf4)-sy)>.0001f){
-        float scale[4]={sx,sy,0,1};memcpy((void*)(uintptr_t)(node+0xf0),scale,16);
-        call_value(cpu,UINT64_C(0x140F95A20),node,0);
-    }
+    phone_review_saved *s=phone_review_active(node);float scale[4]={sx,sy,0,1};
+    if(fabsf(rdss(node+0xf0)-sx)<=.0001f&&fabsf(rdss(node+0xf4)-sy)<=.0001f&&!(s&&phone_review_queued(s,1,sx,sy)))return;
+    call(cpu,UINT64_C(0x140EC46E0),node,scale,0,0,0);if(s)phone_review_sent(s,1,sx,sy);
+    if(fabsf(rdss(node+0xf0)-sx)>.0001f||fabsf(rdss(node+0xf4)-sy)>.0001f)phone_review_live(cpu,node,1,sx,sy);
 }
 static const unsigned phone_review_offsets[]={0xc0,0xc4,0xf0,0xf4,0x210,0x214,0x3a0,0x37c,0x380};
 static unsigned phone_review_fields(uint64_t node){return rd64(node)==GVA(0x141DED7D8)||rd64(node)==GVA(0x141DAD740)?9:6;}
-/* Reclaim unloaded identities without dereferencing a historical pointer. Mark
- * through the engine's live screen handles, including hidden screens so their
- * remembered baselines survive toggles. A truncated/corrupt scan never evicts. */
-static unsigned phone_review_mark_live(uint64_t node,unsigned depth,unsigned *budget){
-    if(!phone_review_identity(node))return 0;
-    if(depth>40||!*budget)return 0;
-    --*budget;
-    int i=ui_index_find(phone_review_index,8191,node,rd32(node+0x1e4));
-    if(i>=0&&phone_review_nodes[i].type==rd64(node))phone_review_nodes[i].live_mark=phone_review_gc_epoch;
-    unsigned count=0;
-    for(uint64_t child=rd64(node+0x220);child;){
-        if(count++==512||!phone_review_identity(child)||rd64(child+0x230)!=node)return 0;
-        uint64_t next=rd64(child+0x240);
-        if(!phone_review_mark_live(child,depth+1,budget))return 0;
-        child=next;
-    }
-    return 1;
+static ui_index_slot *phone_review_path_slot(uint64_t node,uint32_t id){
+    unsigned h=ui_index_hash(node,id)&16383;
+    while(phone_review_path[h].node&&(phone_review_path[h].node!=node||phone_review_path[h].id!=id))h=(h+1)&16383;
+    return &phone_review_path[h];
 }
-static void phone_review_collect(void){
-    if(!phone_review_in_layout||!phone_review_live_screen||phone_review_gc_pass==ui_pass)return;
-    phone_review_gc_pass=ui_pass;
-    if(!++phone_review_gc_epoch){
-        ++phone_review_gc_epoch;for(unsigned i=0;i<phone_review_count;++i)phone_review_nodes[i].live_mark=0;
+static unsigned phone_review_noted(uint64_t node){
+    const ui_index_slot *slot=phone_review_path_slot(node,rd32(node+0x1e4));
+    return slot->node&&(int32_t)((uint32_t)slot->index-phone_review_path_from)>=0;
+}
+static void phone_review_note_path(uint64_t node){
+    for(unsigned depth=0;node&&depth<=41;++depth,node=rd64(node+0x230)){
+        uint32_t id=rd32(node+0x1e4);ui_index_slot *slot=phone_review_path_slot(node,id);
+        if(slot->node&&slot->index==(int32_t)ui_pass)return; /* the rest of the way is noted too */
+        if(!slot->node){
+            if(phone_review_path_count==8192){phone_review_path_full=1;return;}
+            ++phone_review_path_count;slot->node=node;slot->id=id;
+        }
+        slot->index=(int32_t)ui_pass;
     }
-    unsigned budget=262144;
-    if(!phone_review_mark_live(phone_review_live_screen,0,&budget))return;
-    uint64_t data=rd64(GVA(0x1429822D0));int32_t count=(int32_t)rd32(GVA(0x1429822D0)+8);
-    if(count<0||count>64||(!data&&count))return;
-    for(int32_t i=0;i<count;++i){
-        uint64_t handle=rd64(data+8ull*(unsigned)i),screen=handle?rd64(handle):0;
-        if(screen&&screen!=phone_review_live_screen&&!phone_review_mark_live(screen,0,&budget))return;
-    }
-    unsigned previous=phone_review_count,kept=0;
-    for(unsigned i=0;i<previous;++i)if(phone_review_nodes[i].live_mark==phone_review_gc_epoch)
-        phone_review_nodes[kept++]=phone_review_nodes[i];
-    memset(phone_review_index,0,sizeof(phone_review_index));phone_review_count=kept;
-    for(unsigned i=0;i<kept;++i)ui_index_add(phone_review_index,8191,phone_review_nodes[i].node,phone_review_nodes[i].id,(int)i);
-    if(kept<previous||!phone_review_gc_full_logged){
-        fprintf(stderr,"FP_PHONE_CACHE live=%u reclaimed=%u bound=4096\n",kept,previous-kept);
-        phone_review_gc_full_logged=kept==previous;
-    }
+}
+/* Whether the position (pair 0) or scale (1) is one of ours, which the queue writes after the widget was given back. A
+ * pinned widget is placed by phone_review_position at the time the queue asks, and its flow is laid out from our sizes, so
+ * in the pass that gave it back any other place is ours. Not in the construction panel, see there. */
+static unsigned phone_review_replayed(const phone_review_saved *s,unsigned pair,float x,float y){
+    if(!s->sents[pair]||phone_review_same(s->before+2*pair,x,y))return 0;
+    if(!pair&&s->pinned==ui_pass)return 1;
+    for(unsigned i=0;i<s->sents[pair];++i)if(phone_review_same(s->sent[pair][i],x,y))return 1;
+    return 0;
 }
 static phone_review_saved *phone_review_save(uint64_t node){
     if(!phone_review_widget(node))return NULL;
-    uint32_t id=rd32(node+0x1e4);int i=ui_index_find(phone_review_index,8191,node,id);
+    uint32_t id=rd32(node+0x1e4);int i=ui_table_find(&phone_review_table,node,id);
     if(i<0){
-        if(phone_review_count==4096)phone_review_collect();
-        if(phone_review_count==4096)return NULL;
-        i=(int)phone_review_count++;memset(&phone_review_nodes[i],0,sizeof(phone_review_nodes[i]));
+        i=ui_table_add(&phone_review_table,node,id,NULL);if(i<0)return NULL;
         phone_review_nodes[i].node=node;phone_review_nodes[i].id=id;phone_review_nodes[i].type=rd64(node);
         phone_review_nodes[i].authored_pos[0]=rdss(node+0xc0);
         phone_review_nodes[i].authored_pos[1]=rdss(node+0xc4);
-        ui_index_add(phone_review_index,8191,node,id,i);
     }
     phone_review_saved *s=&phone_review_nodes[i];
     if(s->type!=rd64(node))return NULL;
     if(!s->active){
         unsigned fields=phone_review_fields(node);
-        for(unsigned j=0;j<fields;++j)s->before[j]=rdss(node+phone_review_offsets[j]);
+        if(phone_review_arrived(s)){s->sents[0]=s->sents[1]=0;atomic_store(&s->moved,0);}
+        for(unsigned pair=0;pair<2;++pair){
+            float x=rdss(node+phone_review_offsets[2*pair]),y=rdss(node+phone_review_offsets[2*pair+1]);
+            if(!phone_review_replayed(s,pair,x,y)){s->before[2*pair]=x;s->before[2*pair+1]=y;}
+            else if(ui_table_cpu)phone_review_live(ui_table_cpu,node,pair,s->before[2*pair],s->before[2*pair+1]);
+        }
+        for(unsigned j=4;j<fields;++j)s->before[j]=rdss(node+phone_review_offsets[j]);
         if(fields==9)s->limit=rd8(node+0x384);s->active=1;
+        ++phone_review_owned;
     }
+    phone_review_note_path(node);
     return s;
 }
-static void phone_review_restore(CPU *cpu,uint64_t node,unsigned depth,unsigned *budget){
+static void phone_review_restore(CPU *cpu,uint64_t node,unsigned depth,unsigned *budget,unsigned noted){
     if(depth>40||!*budget||!phone_review_node(node))return;--*budget;
-    int i=ui_index_find(phone_review_index,8191,node,rd32(node+0x1e4));
+    int i=phone_review_find(node);
     if(i>=0&&phone_review_nodes[i].active){
         phone_review_saved *s=&phone_review_nodes[i];float v[9];
-        if(s->type!=rd64(node)){s->active=s->pin=0;return;}
+        if(s->type!=rd64(node)){s->active=s->pin=0;--phone_review_owned;return;}
         /* Text can be temporarily pending (+40e) during the native refresh.
          * Keep its authored transaction until it is safe to restore. Dropping
          * it here adopts the still-centred phone position as a fresh baseline. */
-        if(!phone_review_widget(node))return;
+        if(!phone_review_widget(node)){phone_review_note_path(node);return;}
+        uint64_t moved=atomic_exchange(&s->moved,0);if(moved){moved=~moved;memcpy(s->before,&moved,8);}
         /* Native animation/layout runs after this pass. Restore fields we own even
          * when its setters have rewritten them; otherwise the adapted transform
          * becomes next frame's baseline and survives the kill switch. */
@@ -258,9 +277,15 @@ static void phone_review_restore(CPU *cpu,uint64_t node,unsigned depth,unsigned 
          * value before the late snapshot. Equality of before/after does not mean
          * we did not own the field. Never adopt that replay as a new text slot. */
         for(unsigned j=0;j<phone_review_fields(node);++j){float current=rdss(node+phone_review_offsets[j]);v[j]=(j<2&&s->position_owned)||s->before[j]!=s->after[j]?s->before[j]:current;}
-        if(s->saved_dock){call_value(cpu,UINT64_C(0x140EC39C0),node,s->saved_dock);s->saved_dock=0;}
-        phone_review_size(cpu,node,v[4],v[5]);phone_review_scale(cpu,node,v[2],v[3]);
-        phone_review_place(cpu,node,v[0],v[1]);
+        s->pinned=s->pin&&!s->follows?ui_pass:0;
+        s->pin=0; /* the queue thread would answer the authored position asked for here with the pinned one (phone_review_position) */
+        phone_review_size(cpu,node,v[4],v[5]);
+        /* A field that is not ours stays as the engine has it, also in the queue. The queue thread may have written the
+         * authored scale over ours just before `after` was noted: what we sent last decides too. */
+        if(phone_review_queued(s,1,s->before[2],s->before[3]))phone_review_scale(cpu,node,s->before[2],s->before[3]);
+        if(s->position_owned)phone_review_place(cpu,node,v[0],v[1]);
+        /* Last: the queue thread gives a docked widget the size of its parent when it executes this (140F9A4D0). */
+        if(s->undocked){call_value(cpu,UINT64_C(0x140EC39C0),node,s->saved_dock);s->undocked=0;}
         if(rd64(node)==GVA(0x141DED7D8)||rd64(node)==GVA(0x141DAD740)){
             unsigned limit=rd8(node+0x384)==s->after_limit?s->limit:rd8(node+0x384);
             ui_row_rebuild(cpu,node,v[6],v[7],v[8],limit);
@@ -268,13 +293,64 @@ static void phone_review_restore(CPU *cpu,uint64_t node,unsigned depth,unsigned 
         if(s->clip_added){call_value(cpu,UINT64_C(0x140EBE470),node,0x04000000);s->clip_added=0;}
         if(s->hidden_added){call_value(cpu,UINT64_C(0x140EBE470),node,2);s->hidden_added=0;}
         if(s->color_owned){call(cpu,UINT64_C(0x140EC3C40),node,s->color,0,0,0);s->color_owned=0;}
-        s->pin=0;s->position_owned=0;s->active=0;
+        s->pin=0;s->position_owned=0;s->active=0;--phone_review_owned;
     }
     unsigned count=0;
     for(uint64_t child=rd64(node+0x220);child&&count++<512&&*budget;){
         if(!phone_review_node(child)||rd64(child+0x230)!=node)break;
-        uint64_t next=rd64(child+0x240);phone_review_restore(cpu,child,depth+1,budget);child=next;
+        uint64_t next=rd64(child+0x240);
+        if(!noted||phone_review_noted(child))phone_review_restore(cpu,child,depth+1,budget,noted);
+        child=next;
     }
+}
+/* debug.fp.ui_walk: 0 walks the whole tree every frame as before, 1 (default) only the noted ways, 2 does the latter and
+ * compares it with the complete walk. */
+static unsigned phone_review_walk_mode=1,phone_review_full_walks,phone_review_short_walks;
+static void phone_review_list(uint64_t node,unsigned depth,unsigned *budget,unsigned noted,uint64_t *hash,unsigned *count){
+    if(depth>40||!*budget||!phone_review_node(node))return;--*budget;
+    int i=phone_review_find(node);
+    if(i>=0&&phone_review_nodes[i].active){
+        *hash=(*hash^node)*UINT64_C(0x100000001B3);++*count;
+        if(phone_review_nodes[i].type!=rd64(node)||!phone_review_widget(node))return;
+    }
+    unsigned n=0;
+    for(uint64_t child=rd64(node+0x220);child&&n++<512&&*budget;child=rd64(child+0x240)){
+        if(!phone_review_node(child)||rd64(child+0x230)!=node)break;
+        if(!noted||phone_review_noted(child))phone_review_list(child,depth+1,budget,noted,hash,count);
+    }
+}
+static void phone_review_release(CPU *cpu,uint64_t screen){
+    static unsigned dropped; /* deleted widgets, of which some were owned (ui_tables_sweep) */
+    if(dropped!=phone_review_table.dropped){
+        dropped=phone_review_table.dropped;phone_review_owned=0;
+        for(unsigned i=0;i<phone_review_table.count;++i)phone_review_owned+=phone_review_nodes[i].active!=0;
+        if(phone_review_left>phone_review_owned)phone_review_left=phone_review_owned;
+    }
+    if(phone_review_walk_mode==2){
+        static unsigned passes,differ,waiting;unsigned all=50000,few=50000,a=0,b=0;uint64_t x=0,y=0;
+        phone_review_list(screen,0,&all,0,&x,&a);phone_review_list(screen,0,&few,1,&y,&b);
+        /* A widget that moved to another parent is found by the complete walk of the same pass; only one left over from an
+         * earlier pass waits. */
+        if(x!=y||a!=b){++differ;if(phone_review_owned-b<=phone_review_left&&!phone_review_path_full)++waiting;}
+        if(!(passes++%600)||(differ<9&&(x!=y||a!=b)))
+            fprintf(stderr,"FP_UI_WALK_VERIFY passes=%u owned=%u complete=%u/%u noted=%u/%u way=%u left=%u differ=%u waiting=%u\n",
+                passes,phone_review_owned,a,50000-all,b,50000-few,phone_review_path_count,phone_review_left,differ,waiting);
+    }
+    static uint64_t previous;static unsigned retry,calls;++calls;
+    unsigned budget=50000,complete=!phone_review_walk_mode||phone_review_path_full
+        ||(phone_review_left&&(screen!=previous||retry||!(calls&63)));if(retry)--retry;
+    previous=screen;
+    if(!complete&&phone_review_owned){
+        ++phone_review_short_walks;phone_review_restore(cpu,screen,0,&budget,1);
+        complete=phone_review_owned>phone_review_left; /* something taken since the last walk is not where it was noted */
+        if(phone_review_left>phone_review_owned)phone_review_left=phone_review_owned;
+    }
+    if(complete){
+        unsigned left=phone_review_left;budget=50000;++phone_review_full_walks;phone_review_restore(cpu,screen,0,&budget,0);
+        phone_review_left=phone_review_owned;if(phone_review_left>left)retry=2;
+    }
+    phone_review_path_from=ui_pass;
+    if(phone_review_path_full){memset(phone_review_path,0,sizeof(phone_review_path));phone_review_path_count=phone_review_path_full=0;}
 }
 static void phone_review_rect(CPU *cpu,uint64_t node,float x,float y,float w,float h){
     if(!phone_review_save(node))return;
@@ -288,20 +364,31 @@ static void phone_review_box(CPU *cpu,uint64_t node,float x,float y,float w,floa
         s->pin=0x20;s->left=x;s->top=y;s->pin_sx=sx;s->pin_sy=sy;
     }
     if(phone_ui_fix(PHONE_BUILD_TABS)&&law_photo_ancestor(node,"EXT_CONSTRUCTION_PANEL")){
-        s->pin=0x40;s->left=x;s->top=y;s->pin_sx=sx;s->pin_sy=sy;
+        s->pin=0x40;s->left=x;s->top=y;s->pin_sx=sx;s->pin_sy=sy;s->follows=1;
     }
     phone_review_size(cpu,node,w,h);phone_review_scale(cpu,node,sx,sy);
-    phone_review_place(cpu,node,x-rdss(node+0xd0)*sx,y-rdss(node+0xd4)*sy);
+    /* phone_review_restore asked for the authored size in this pass; the engine's queue can set the pivot of that size
+     * after phone_review_size. Only then take the pivot of our own size (phone_fix_pivot); any other pivot is the widget's. */
+    float pivot[2];phone_fix_pivot(node,pivot);
+    for(unsigned i=0;i<2;++i){float live=rdss(node+0xd0+4*i);if(fabsf(live+.5f*s->before[4+i])>.02f)pivot[i]=live;}
+    phone_review_place(cpu,node,x-pivot[0]*sx,y-pivot[1]*sy);
 }
 static int phone_review_position(CPU *cpu,void (*original)(CPU*)){
     uint64_t node=cpu->rcx;
     if(!phone_review_widget(node))return 0;
-    int i=ui_index_find(phone_review_index,8191,node,rd32(node+0x1e4));
+    int i=phone_review_find(node);
     unsigned event_mask=small_event_mask(node);
     if(phone_review_placing&&(event_mask||i>=0)){original(cpu);return 1;}
-    if(i<0||!phone_review_nodes[i].active||applied_scale<=100)return 0;
+    if(i<0)return 0;
     phone_review_saved *s=&phone_review_nodes[i];
-    if(s->type!=rd64(node))return 0;
+    if(s->node!=node||s->type!=rd64(node))return 0;
+    /* The engine centres the row of the construction tabs one pass after the panel opens, whatever our sizes are: that is
+     * the authored place from then on, also when it arrives between phone_review_restore and phone_review_save. */
+    float to[2]={rdss(cpu->rdx),rdss(cpu->rdx+4)};
+    if(s->follows&&(s->active||!phone_review_arrived(s))&&!phone_review_same(s->before,to[0],to[1])&&!phone_review_replayed(s,0,to[0],to[1])){
+        uint64_t moved;memcpy(&moved,to,8);atomic_store(&s->moved,~moved);
+    }
+    if(!s->active||applied_scale<=100)return 0;
     if((!(s->pin&0xc0)&&!(phone_review_mask()&0x20))||(!event_mask&&!s->pin))return 0;
     uint64_t input=cpu->rdx;float position[4];
     memcpy(position,(void*)(uintptr_t)input,16);
@@ -549,7 +636,7 @@ static void phone_review_walk(CPU *cpu,uint64_t node,unsigned scope,unsigned mas
         if(!phone_review_node(child)||rd64(child+0x230)!=node)break;
         uint64_t next=rd64(child+0x240);phone_review_walk(cpu,child,scope,mask,depth+1,budget);child=next;
     }
-    int i=ui_index_find(phone_review_index,8191,node,rd32(node+0x1e4));
+    int i=phone_review_find(node);
     if(i>=0&&phone_review_nodes[i].active){
         phone_review_saved *s=&phone_review_nodes[i];unsigned fields=phone_review_fields(node);
         for(unsigned j=0;j<fields;++j)s->after[j]=rdss(node+phone_review_offsets[j]);
@@ -563,7 +650,8 @@ static unsigned phone_review_modal_scan(uint64_t node,unsigned mask,unsigned dep
     const char *name=phone_review_widget(node)?law_photo_name(node):NULL;
     if(name){
         if((mask&0x20)&&(!strcmp(name,"EXT_DILEMMA_SMALL_PANEL")||!strncmp(name,"EXT_MESSAGE_",12)))return 1;
-        if((mask&8)&&(!strcmp(name,"EXT_NEWSFLASH_NOTIFICATION_PANEL")||!strcmp(name,"EXT_NEWSFLASH_MILESTONE_NOTIFICATION_PANEL")||!strcmp(name,"EXT_SEQUENCE_MESSAGE_PANEL")))return 1;
+        /* Newsflashes are nonmodal: their enlarged banner is laid out clear of the HUD. */
+        if((mask&8)&&!strcmp(name,"EXT_SEQUENCE_MESSAGE_PANEL"))return 1;
     }
     unsigned count=0;
     for(uint64_t c=rd64(node+0x220);c&&count++<512&&*budget;){
@@ -578,9 +666,8 @@ static void phone_review_apply(CPU *cpu,uint64_t screen,unsigned late){
         if(!late&&fp_port_setting_get(FP_SETTING_UI_SCALE)>=200){unsigned b=24000;phone_a_late=0;phone_b_menu(cpu,screen,0,&b);}
         return;
     }
-    phone_review_live_screen=screen;
     unsigned mask=phone_review_mask(),find_budget=50000;
-    phone_a_late=late;phone_a_newsflash=0;unsigned a_budget=50000;phone_a_scan(screen,0,&a_budget);
+    phone_a_late=late;
     /* ui_find_named visits inactive templates too. In the real 40k-node tree
      * its 24k budget expired before reaching the warning near the end. */
     phone_review_warning_open=phone_review_modal_scan(screen,mask,0,&find_budget);
@@ -589,7 +676,6 @@ static void phone_review_apply(CPU *cpu,uint64_t screen,unsigned late){
      * modal positions written by that update; it does not rebuild HUD/tutorial
      * fonts a second time. Modal scanning still uses the full enabled mask. */
     unsigned budget=24000;phone_review_walk(cpu,screen,0,late?(mask&0x20):mask,0,&budget);
-    phone_review_live_screen=0;
 }
 static int phone_review_template(CPU *cpu,void (*original)(CPU*)){
     uint64_t node=cpu->rcx;

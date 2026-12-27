@@ -29,9 +29,12 @@ def main():
     fixture=fixture.replace('/* PRODUCTION_SHOW_KEYBOARD */',show)
     (OUT/'GameInputConnectionCheck.java').write_text(fixture.replace('/* PRODUCTION_INPUT_CONNECTION */',production.replace('android.view.inputmethod.BaseInputConnection','BaseInputConnection')),encoding='utf-8')
     methods=''.join(extract(source,signature) for signature in (
-        'private void camera(', 'private void zoomWheel(', 'private void releasePointer()', 'private void click(', 'void pulse(', 'void cancel()',
-        'private void timeStart(', 'private void timeMove(', 'private void timeEnd()', 'private final class Gesture'))
-    methods=methods.replace('android.os.SystemClock.uptimeMillis()','now')
+        'private void showSpeedHint()', 'private void speedHintKnown()', 'private float centerX()', 'private float centerY()', 'private void parkPointer()',
+        'private void smoothZoom(', 'private void zoomWheel(', 'private void mapHint()', 'private void camera(',
+        'private void releasePointer()', 'private void click(int button)', 'private void click(int button,boolean freeze)',
+        'void pulse(', 'void cancel()', 'private void timeStart(', 'private void timeMove(', 'private void timeEnd()',
+        'private final class Gesture'))
+    methods=methods.replace('android.os.SystemClock.uptimeMillis()','TouchControls.now').replace('android.widget.Toast','Toast').replace('android.util.Log','Log')
     gesture=(ROOT/'tests/TouchControlsCheck.java').read_text(encoding='utf-8')
     (OUT/'TouchControls.java').write_text(gesture.replace('/* PRODUCTION_METHODS */',methods),encoding='utf-8')
     run([java/'javac.exe','-encoding','UTF-8','-d',OUT,OUT/'GameInputConnectionCheck.java',OUT/'TouchControls.java'])
@@ -40,7 +43,7 @@ def main():
     assert ime['success'] and gestures['success']
     (OUT/'window_scans.h').write_text('static const struct {unsigned android_key,vk,scan;} window_key_scans[]={{0,0,0}};\n')
     (OUT/'window_title_returns.h').write_text('static const struct {uint64_t lresult,result;uint32_t error;int native_errno;} window_title_returns[]={{0,0,0,0}};\n')
-    wrappers=(ROOT/'tools/build_mobile_controls.py').read_text(encoding='utf-8')
+    wrappers=(ROOT/'android/host/mobile_wrappers.c').read_text(encoding='utf-8')
     (OUT/'touch_update_wrappers.inc').write_text(''.join(extract(wrappers,signature) for signature in (
         'void L_000140EC7240(', 'void L_000140E74B30(')),encoding='utf-8')
     cfg=json.loads((ROOT/'port.json').read_text())

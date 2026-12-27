@@ -82,7 +82,7 @@ PFN_vkGetInstanceProcAddr frostpunk_gpu_open_turnip(const char *runtime_dir,
     return open_custom(runtime_dir,driver_dir,custom && custom[0]=='/' ? custom : "vulkan.ad07xx.so",error,error_size);
 }
 
-static VkResult panvk_device_check(PFN_vkGetInstanceProcAddr get,VkInstance instance,VkPhysicalDevice physical) {
+static VkResult custom_device_check(PFN_vkGetInstanceProcAddr get,VkInstance instance,VkPhysicalDevice physical) {
     PFN_vkGetPhysicalDeviceQueueFamilyProperties queues=(PFN_vkGetPhysicalDeviceQueueFamilyProperties)get(instance,"vkGetPhysicalDeviceQueueFamilyProperties");
     PFN_vkCreateDevice create=(PFN_vkCreateDevice)get(instance,"vkCreateDevice");
     PFN_vkDestroyDevice destroy=(PFN_vkDestroyDevice)get(instance,"vkDestroyDevice");
@@ -112,6 +112,65 @@ static VkResult panvk_device_check(PFN_vkGetInstanceProcAddr get,VkInstance inst
     return result;
 }
 
+static int panvk_identity(uint32_t vendor,VkDriverId id) { return vendor==0x13b5&&id==VK_DRIVER_ID_MESA_PANVK; }
+/* RADV on Xclipse reports AMD's vendor id or, with a patched build, Samsung's. */
+static int radv_identity(uint32_t vendor,VkDriverId id) { return (vendor==0x1002||vendor==0x144d)&&id==VK_DRIVER_ID_MESA_RADV; }
+
+/* Opens a Mesa driver file and proves that this very library is the expected driver and creates a device. */
+static PFN_vkGetInstanceProcAddr open_checked(const char *label, const char *tag, const char *hooks, const char *path,
+    int (*identity)(uint32_t,VkDriverId), char *error, size_t error_size) {
+    PFN_vkGetInstanceProcAddr get=open_custom(hooks,hooks,path,error,error_size);
+    if(!get)return NULL;
+    PFN_vkCreateInstance create=(PFN_vkCreateInstance)get(NULL,"vkCreateInstance");
+    VkApplicationInfo app={.sType=VK_STRUCTURE_TYPE_APPLICATION_INFO,.apiVersion=VK_API_VERSION_1_3};
+    const char *extensions[]={VK_KHR_SURFACE_EXTENSION_NAME,"VK_KHR_android_surface"};
+    VkInstanceCreateInfo info={.sType=VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,.pApplicationInfo=&app,
+        .enabledExtensionCount=2,.ppEnabledExtensionNames=extensions};
+    VkInstance instance=VK_NULL_HANDLE;
+    VkResult result=create?create(&info,NULL,&instance):VK_ERROR_INITIALIZATION_FAILED;
+    if(result!=VK_SUCCESS){
+        snprintf(error,error_size,"%s vkCreateInstance failed (%d)",label,result);
+        return NULL;
+    }
+    PFN_vkEnumeratePhysicalDevices enumerate=(PFN_vkEnumeratePhysicalDevices)get(instance,"vkEnumeratePhysicalDevices");
+    PFN_vkGetPhysicalDeviceProperties2 properties=(PFN_vkGetPhysicalDeviceProperties2)get(instance,"vkGetPhysicalDeviceProperties2");
+    PFN_vkDestroyInstance destroy=(PFN_vkDestroyInstance)get(instance,"vkDestroyInstance");
+    uint32_t count=1;VkPhysicalDevice device=VK_NULL_HANDLE;
+    result=enumerate?enumerate(instance,&count,&device):VK_ERROR_INITIALIZATION_FAILED;
+    VkPhysicalDeviceDriverProperties driver={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+    VkPhysicalDeviceProperties2 props={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,.pNext=&driver};
+    if((result==VK_SUCCESS||result==VK_INCOMPLETE)&&count&&device&&properties)properties(device,&props);
+    int mapped=port_vulkan_driver_mapped(path);
+    int valid=mapped&&identity(props.properties.vendorID,driver.driverID);
+    if(valid)result=custom_device_check(get,instance,device);
+    if(destroy)destroy(instance,NULL);
+    if(!valid){
+        snprintf(error,error_size,"%s driver not active (driver ID %d, library mapped %d)",label,driver.driverID,mapped);
+        return NULL;
+    }
+    fprintf(stderr,"%s_DEVICE_CHECK device=%s vkCreateDevice=%d\n",tag,props.properties.deviceName,result);
+    if(result!=VK_SUCCESS){
+        snprintf(error,error_size,"%s vkCreateDevice failed (%d)",label,result);
+        return NULL;
+    }
+    return get;
+}
+
+PFN_vkGetInstanceProcAddr frostpunk_gpu_open_radv(const char *runtime_dir, char *error, size_t error_size) {
+    char hooks[PATH_MAX];
+    const char *path=getenv("PORT_RADV_DRIVER");
+    if(!path||path[0]!='/'){
+        snprintf(error,error_size,"No RADV driver was imported");
+        return NULL;
+    }
+    int n=snprintf(hooks,sizeof(hooks),"%s/",runtime_dir);
+    if(n<0||(size_t)n>=sizeof(hooks)||access(path,R_OK)){
+        snprintf(error,error_size,"Cannot read RADV driver at %s",path);
+        return NULL;
+    }
+    return open_checked("RADV","RADV",hooks,path,radv_identity,error,error_size);
+}
+
 PFN_vkGetInstanceProcAddr frostpunk_gpu_open_panvk(const char *runtime_dir, char *error, size_t error_size) {
     char hooks[PATH_MAX], bundled[PATH_MAX];
     const char *custom=getenv("PORT_PANVK_DRIVER");
@@ -128,39 +187,5 @@ PFN_vkGetInstanceProcAddr frostpunk_gpu_open_panvk(const char *runtime_dir, char
         snprintf(error,error_size,"Cannot read PanVK driver at %s",path);
         return NULL;
     }
-    PFN_vkGetInstanceProcAddr get=open_custom(hooks,hooks,path,error,error_size);
-    if(!get)return NULL;
-    PFN_vkCreateInstance create=(PFN_vkCreateInstance)get(NULL,"vkCreateInstance");
-    VkApplicationInfo app={.sType=VK_STRUCTURE_TYPE_APPLICATION_INFO,.apiVersion=VK_API_VERSION_1_3};
-    const char *extensions[]={VK_KHR_SURFACE_EXTENSION_NAME,"VK_KHR_android_surface"};
-    VkInstanceCreateInfo info={.sType=VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,.pApplicationInfo=&app,
-        .enabledExtensionCount=2,.ppEnabledExtensionNames=extensions};
-    VkInstance instance=VK_NULL_HANDLE;
-    VkResult result=create?create(&info,NULL,&instance):VK_ERROR_INITIALIZATION_FAILED;
-    if(result!=VK_SUCCESS){
-        snprintf(error,error_size,"PanVK vkCreateInstance failed (%d)",result);
-        return NULL;
-    }
-    PFN_vkEnumeratePhysicalDevices enumerate=(PFN_vkEnumeratePhysicalDevices)get(instance,"vkEnumeratePhysicalDevices");
-    PFN_vkGetPhysicalDeviceProperties2 properties=(PFN_vkGetPhysicalDeviceProperties2)get(instance,"vkGetPhysicalDeviceProperties2");
-    PFN_vkDestroyInstance destroy=(PFN_vkDestroyInstance)get(instance,"vkDestroyInstance");
-    uint32_t count=1;VkPhysicalDevice device=VK_NULL_HANDLE;
-    result=enumerate?enumerate(instance,&count,&device):VK_ERROR_INITIALIZATION_FAILED;
-    VkPhysicalDeviceDriverProperties driver={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
-    VkPhysicalDeviceProperties2 props={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,.pNext=&driver};
-    if((result==VK_SUCCESS||result==VK_INCOMPLETE)&&count&&device&&properties)properties(device,&props);
-    int mapped=port_panvk_mapped(path);
-    int valid=mapped&&props.properties.vendorID==0x13b5&&driver.driverID==VK_DRIVER_ID_MESA_PANVK;
-    if(valid)result=panvk_device_check(get,instance,device);
-    if(destroy)destroy(instance,NULL);
-    if(!valid){
-        snprintf(error,error_size,"PanVK driver not active (driver ID %d, library mapped %d)",driver.driverID,mapped);
-        return NULL;
-    }
-    fprintf(stderr,"PANVK_DEVICE_CHECK device=%s vkCreateDevice=%d\n",props.properties.deviceName,result);
-    if(result!=VK_SUCCESS){
-        snprintf(error,error_size,"PanVK vkCreateDevice failed (%d)",result);
-        return NULL;
-    }
-    return get;
+    return open_checked("PanVK","PANVK",hooks,path,panvk_identity,error,error_size);
 }

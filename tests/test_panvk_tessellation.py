@@ -1,6 +1,7 @@
 """Execute the actual PanVK startup block, including its command-line buffer guards."""
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -22,6 +23,12 @@ class PanvkTessellation(unittest.TestCase):
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+static int fixture_setenv(const char *name,const char *value,int overwrite){
+    if(!overwrite&&getenv(name))return 0;return _putenv_s(name,value);
+}
+#define setenv fixture_setenv
+#endif
 #define PROP_VALUE_MAX 92
 static const char *driver, *property;
 static unsigned row;
@@ -33,7 +40,8 @@ static const char *mock_getenv(const char *key) {
 }
 #define getenv mock_getenv
 static int __system_property_get(const char *key,char *value) {
-    assert(!strcmp(key,driver&&!strcmp(driver,"turnip")?"debug.fp.turnip_tessellation":"debug.fp.panvk_tessellation"));
+    assert(!strcmp(key,driver&&!strcmp(driver,"turnip")?"debug.fp.turnip_tessellation":
+        driver&&!strcmp(driver,"radv")?"debug.fp.radv_tessellation":"debug.fp.panvk_tessellation"));
     if(!property)return 0;
     strcpy(value,property);return (int)strlen(property);
 }
@@ -59,6 +67,9 @@ int main(void) {
     setup("turnip","1");apply();expect(0);
     setup("turnip",NULL);row=1;apply();expect(0);
     setup("panvk",NULL);row=1;apply();expect(0);
+    setup("radv",NULL);apply();expect(1);
+    setup("radv","1");apply();expect(0);
+    setup("radv",NULL);row=1;apply();expect(0);
     setup("panvk","10");apply();expect(1);
     setup("panvk","1");apply();expect(0);
     strcat(command_line," -disableTessellation");strcat(full_command_line," -disableTessellation");
@@ -79,14 +90,21 @@ int main(void) {
             directory = Path(temporary)
             (directory / 'fixture.c').write_text(harness, encoding='utf8')
             relative = directory.relative_to(ROOT).as_posix()
-            if os.name == 'nt':
-                cwd = '/mnt/' + ROOT.drive[0].lower() + ROOT.as_posix()[2:]
-                prefix = ['wsl.exe', '--cd', cwd, '--']
+            if os.name == 'nt' and shutil.which('zig'):
+                exe = directory / 'fixture.exe'
+                subprocess.run([shutil.which('zig'), 'cc', '-target', 'x86_64-windows-gnu', '-UNDEBUG',
+                                '-std=c11', '-Wall', '-Wextra', '-Werror', str(directory / 'fixture.c'),
+                                '-o', str(exe)], cwd=ROOT, check=True, capture_output=True, text=True, timeout=90)
+                subprocess.run([str(exe)], cwd=ROOT, check=True, capture_output=True, text=True, timeout=90)
             else:
-                prefix = []
-            subprocess.run(prefix + ['cc', '-std=c11', '-Wall', '-Wextra', '-Werror',
-                           relative + '/fixture.c', '-o', relative + '/fixture'], cwd=ROOT, check=True)
-            subprocess.run(prefix + [relative + '/fixture'], cwd=ROOT, check=True)
+                if os.name == 'nt':
+                    cwd = '/mnt/' + ROOT.drive[0].lower() + ROOT.as_posix()[2:]
+                    prefix = ['wsl.exe', '--cd', cwd, '--']
+                else:
+                    prefix = []
+                subprocess.run(prefix + ['cc', '-std=c11', '-Wall', '-Wextra', '-Werror',
+                               relative + '/fixture.c', '-o', relative + '/fixture'], cwd=ROOT, check=True)
+                subprocess.run(prefix + [relative + '/fixture'], cwd=ROOT, check=True)
 
 
 if __name__ == '__main__':

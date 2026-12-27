@@ -76,6 +76,29 @@ static void g2_queue_command(uint64_t node,uint64_t target,uint64_t value){
 static unsigned g2_defer_node(uint64_t node){
     unsigned id=rd32(node+0x1e4);return g2_deferred_fixture&&((id>=53002&&id<=53009)||id==53013||id==53016||(id>=54000&&id<=54020));
 }
+/* Queue only the HUD bit-2 commands under test, not the whole UI dispatcher. */
+static uint64_t hud_flag_targets[2];
+static unsigned hud_flag_deferred,hud_flag_requests,hud_flag_count;
+static struct {uint64_t node;unsigned hide;} hud_flag_queue[32];
+static void hud_flag_enqueue(uint64_t node,unsigned hide){
+    assert(hud_flag_count<sizeof(hud_flag_queue)/sizeof(*hud_flag_queue));
+    hud_flag_queue[hud_flag_count].node=node;
+    hud_flag_queue[hud_flag_count++].hide=hide;
+}
+static void hud_flag_flush(void){
+    for(unsigned i=0;i<hud_flag_count;++i){
+        uint64_t node=hud_flag_queue[i].node;unsigned flags=rd32(node+0x1e0);
+        wr32(node+0x1e0,hud_flag_queue[i].hide?flags|2:flags&~2u);
+    }
+    hud_flag_count=0;
+}
+static void fixture_flags(uint64_t node,unsigned mask,unsigned hide){
+    if(mask==2&&(node==hud_flag_targets[0]||node==hud_flag_targets[1])){
+        ++hud_flag_requests;
+        if(hud_flag_deferred){hud_flag_enqueue(node,hide);return;}
+    }
+    unsigned flags=rd32(node+0x1e0);wr32(node+0x1e0,hide?flags|mask:flags&~mask);
+}
 static unsigned technology_focus_calls;
 static float technology_focus_x,technology_focus_y;
 float fp_mobile_ime_visible_fraction(void){return test_ime_fraction;}
@@ -87,8 +110,29 @@ void fp_port_setting_set(uint32_t id,uint32_t value){(void)id;(void)value;assert
 void *win64_pointer(uint64_t p,size_t n,int w){(void)n;(void)w;assert(p);return (void*)(uintptr_t)p;}
 static void position_original(CPU*c);
 static void created_original(CPU*c){(void)c;}
+/* Weak handles as the engine keeps them: {object, references}, made on demand at object +8, cleared by the destructor. */
+unsigned guest_handles;
+void guest_destroy(uint64_t node,size_t size){
+    uint64_t handle=rd64(node+8);
+    if(handle){wr64(handle,0);wr32(handle+8,rd32(handle+8)-1);if(!rd32(handle+8)){free((void*)(uintptr_t)handle);--guest_handles;}}
+    memset((void*)(uintptr_t)node,0xdd,size); /* the memory is anybody's now */
+}
+static int guest_handle(CPU *c,uint64_t target){
+    if(target==UINT64_C(0x140e1deb0)){
+        if(!rd64(c->rcx+8)){
+            uint64_t handle=(uintptr_t)calloc(1,16);++guest_handles;
+            wr64(handle,c->rcx);wr32(handle+8,1);wr64(c->rcx+8,handle);
+        }
+        c->rax=rd64(c->rcx+8);
+    }else if(target==UINT64_C(0x140e1dff0)){
+        assert(rd32(c->rcx+8));wr32(c->rcx+8,rd32(c->rcx+8)-1);
+        if(!rd32(c->rcx+8)){free((void*)(uintptr_t)c->rcx);--guest_handles;}
+    }else return 0;
+    return 1;
+}
 void dispatch(CPU *c,uint64_t target){
-    if(target==UINT64_C(0x140ec4c70)){
+    if(guest_handle(c,target)){}
+    else if(target==UINT64_C(0x140ec4c70)){
         ++resize_calls;memcpy((void*)(uintptr_t)(c->rcx+0x210),(void*)(uintptr_t)c->rdx,16);
         uint32_t resize_id=rd32(c->rcx+0x1e4);
         if(g2_defer_node(c->rcx))g2_queue_command(c->rcx,UINT64_C(0x140f99fb0),c->rdx);
@@ -135,6 +179,7 @@ void dispatch(CPU *c,uint64_t target){
             wrss(c->rcx+0x4d0,width);wrss(c->rcx+0x4d4,height);
         }
         else if((id>=112200&&id<112300)||(id>=116200&&id<116300)){assert(measured>0);}
+        else if(id>=900000){wrss(c->rcx+0x4d0,font*4);wrss(c->rcx+0x4d4,font*1.1f);}
         else if(measured<60)wrss(c->rcx+0x4d4,40);
     }
     else if(target==UINT64_C(0x140f9cfe0)){
@@ -160,8 +205,8 @@ void dispatch(CPU *c,uint64_t target){
         if(parent&&(c->rdx==1||c->rdx==4))wrss(c->rcx+0x100,rdss(parent+0x100));
     }
     else if(target==UINT64_C(0x140ec30a0)){wr32(c->rcx+0x13c,(uint32_t)c->rdx);}
-    else if(target==UINT64_C(0x140ec0f60)){wr32(c->rcx+0x1e0,rd32(c->rcx+0x1e0)|(uint32_t)c->rdx);}
-    else if(target==UINT64_C(0x140ebe470)){wr32(c->rcx+0x1e0,rd32(c->rcx+0x1e0)&~(uint32_t)c->rdx);}
+    else if(target==UINT64_C(0x140ec0f60))fixture_flags(c->rcx,(uint32_t)c->rdx,1);
+    else if(target==UINT64_C(0x140ebe470))fixture_flags(c->rcx,(uint32_t)c->rdx,0);
     else if(target==UINT64_C(0x141096ae0)){++layout_relayout_calls;}
     else if(target==UINT64_C(0x1413b1d00)||target==UINT64_C(0x1413b1c20)){assert(c->rdx==1);++scrollbar_refresh_calls;}
     else if(target==UINT64_C(0x141095700)){
@@ -229,6 +274,7 @@ static void template_original(CPU*c){
 #include "mobile_bottom_fixture.inc"
 #include "mobile_newsflash_fixture.inc"
 #include "mobile_g1_round2_fixture.inc"
+#include "mobile_resident_fixture.inc"
 static void check_layout_registry_bound(void){
     for(unsigned which=0;which<2;++which){
         assert(fp_mobile_layout_registry_count(which)<=512);
@@ -240,6 +286,8 @@ static void check_layout_registry_bound(void){
 #include "mobile_g1_round5_fixture.inc"
 #include "mobile_g1_round7_fixture.inc"
 #include "mobile_law_selected_fixture.inc"
+#include "mobile_still_fixture.inc"
+#include "mobile_law_cooldown_fixture.inc"
 #include "mobile_dialog_affine_fixture.inc"
 #include "mobile_dialog_popup_fixture.inc"
 #include "mobile_editor_hit_fixture.inc"
@@ -846,6 +894,7 @@ int main(int argc,char **argv){
         puts("{\"success\":true,\"c3_world_budget_ram_class_paths_mips_and_kill_switch\":true}");return 0;
     }
     unsigned baseline=argc==2&&!strcmp(argv[1],"--baseline");
+    unsigned still=argc==2&&!strcmp(argv[1],"--still"),law=argc==2&&!strcmp(argv[1],"--law-cooldown");
     unsigned g2=argc==2&&!strcmp(argv[1],"--g2");
     unsigned captions=argc==2&&!strcmp(argv[1],"--construction-captions");
     unsigned g5=argc==2&&!strcmp(argv[1],"--g5");
@@ -854,7 +903,7 @@ int main(int argc,char **argv){
     unsigned g4=argc==2&&!strcmp(argv[1],"--g4");
     unsigned q13=argc==2&&!strcmp(argv[1],"--q13");
     unsigned q26=argc==2&&!strcmp(argv[1],"--q26");
-    if(argc!=1&&!baseline&&!g2&&!g5&&!g5r3&&!g4&&!q13&&!q26&&!g1&&!captions&&strcmp(argv[1],"--tablet-hud"))return 2;
+    if(argc!=1&&!baseline&&!g2&&!g5&&!g5r3&&!g4&&!q13&&!q26&&!g1&&!captions&&!still&&!law&&strcmp(argv[1],"--tablet-hud"))return 2;
     /* V2: default runtime-atlas resizing erased native text in every UI family. */
     assert(FP_RDVK_RUNTIME_ATLAS_DEFAULT==0u);
     assert(FP_RDVK_UI_TEXTURE_LIMIT_DEFAULT==2048u);
@@ -868,8 +917,18 @@ int main(int argc,char **argv){
     wr64((uintptr_t)system+0xa0,(uintptr_t)controller);wrss((uintptr_t)controller+0x30,100);wrss((uintptr_t)controller+0x2c,1);
     fp_mobile_camera_before(&cpu);assert(frostpunk_dxvk_scene_active());
     if(argc==2&&!strcmp(argv[1],"--tablet-hud")){check_tablet_hud(&cpu);free(image);puts("{\"success\":true,\"tablet_hud\":true}");return 0;}
+    if(still){scale=100;check_still_pictures(&cpu,(uintptr_t)system,(uintptr_t)controller);free(image);return 0;}
+    if(law){
+        _Alignas(16) unsigned char law_screen[0x3c0]={0},law_frame[0x280]={0};uint64_t s=(uintptr_t)law_screen,f=(uintptr_t)law_frame;
+        wr64(s,GVA(0x141d7b0b0));wr64(s+0x220,f);wrss(f+0x210,1280);wrss(f+0x214,720);wrss(f+0x100,1280);wrss(f+0x104,720);wrss(f+0xf0,1);wrss(f+0xf4,1);
+        scale=100;check_law_cooldown(&cpu,s,f);free(image);return 0;
+    }
     if(g5r3){scale=100;fp_mobile_ui_scale();check_g5(&cpu);free(image);return 0;}
-    if(g2){scale=200;fp_mobile_ui_scale();check_g2_readability(&cpu,0);free(image);return 0;}
+    if(g2){
+        check_mobile_newsflash(&cpu);puts("{\"newsflash_hud_slot\":true}");
+        check_resident_motion(&cpu);
+        scale=200;fp_mobile_ui_scale();check_g2_readability(&cpu,0);free(image);return 0;
+    }
     if(captions){scale=200;fp_mobile_ui_scale();check_construction_caption_replay(&cpu);free(image);return 0;}
     if(q13){check_q13(&cpu);free(image);return 0;}
     if(q26){check_q26(&cpu);free(image);return 0;}

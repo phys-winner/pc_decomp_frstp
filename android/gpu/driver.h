@@ -16,6 +16,8 @@ PFN_vkGetInstanceProcAddr frostpunk_gpu_open_system(char *error, size_t error_si
 PFN_vkGetInstanceProcAddr frostpunk_gpu_open_turnip(const char *runtime_dir,
     const char *driver_dir, char *error, size_t error_size);
 PFN_vkGetInstanceProcAddr frostpunk_gpu_open_panvk(const char *runtime_dir, char *error, size_t error_size);
+/* Mesa RADV for Samsung Xclipse. The APK carries none: PORT_RADV_DRIVER names the library the player imported. */
+PFN_vkGetInstanceProcAddr frostpunk_gpu_open_radv(const char *runtime_dir, char *error, size_t error_size);
 #ifdef __cplusplus
 }
 #endif

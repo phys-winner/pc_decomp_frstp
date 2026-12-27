@@ -2,6 +2,7 @@
 import hashlib
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 
@@ -111,15 +112,43 @@ def main():
                ROOT/'tests/android_frame_profile_fixture.c', Path(__file__).resolve(),
                ROOT/'tools/dxvk_present_overlay.py']
     before = {str(p.relative_to(ROOT)): sha(p) for p in sources}
-    binaries, env = windows_toolchain()
-    objects = []
-    for source in (sources[0], sources[2]):
-        obj = OUT/(source.stem+'.obj'); objects.append(obj)
-        subprocess.run([str(clang), '--target=x86_64-pc-windows-msvc', '-O2', '-std=c11', '-Wall', '-Wextra', '-Werror',
-                        '-I'+str(ROOT/'android/host'), '-c', str(source), '-o', str(obj)], env=env, check=True)
     binary = OUT/'fixture.exe'
-    subprocess.run([str(binaries/'link.exe'), '/nologo', '/OUT:'+str(binary), *map(str, objects),
-                    'libcmt.lib', 'oldnames.lib', 'kernel32.lib'], env=env, check=True)
+    if shutil.which('zig'):
+        shims = OUT/'posix-shims'
+        (shims/'sys').mkdir(parents=True, exist_ok=True)
+        (shims/'sched.h').write_text(r'''#pragma once
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+#define CPU_SETSIZE 1024
+typedef struct { uint64_t bits[CPU_SETSIZE/64]; } cpu_set_t;
+static inline void fixture_cpu_zero(cpu_set_t *s){memset(s,0,sizeof(*s));}
+static inline void fixture_cpu_set(unsigned c,cpu_set_t *s){if(c<CPU_SETSIZE)s->bits[c/64]|=UINT64_C(1)<<(c%64);}
+static inline int fixture_cpu_isset(unsigned c,const cpu_set_t *s){return c<CPU_SETSIZE&&(s->bits[c/64]>>(c%64)&1);}
+static inline int fixture_cpu_count(const cpu_set_t *s){int n=0;for(unsigned i=0;i<CPU_SETSIZE;i++)n+=fixture_cpu_isset(i,s);return n;}
+#define CPU_ZERO(s) fixture_cpu_zero(s)
+#define CPU_SET(c,s) fixture_cpu_set((c),(s))
+#define CPU_ISSET(c,s) fixture_cpu_isset((c),(s))
+#define CPU_COUNT(s) fixture_cpu_count(s)
+#define CPU_EQUAL(a,b) (memcmp((a),(b),sizeof(cpu_set_t))==0)
+int sched_getaffinity(int,size_t,cpu_set_t*);
+int sched_setaffinity(int,size_t,const cpu_set_t*);
+''', encoding='utf-8')
+        (shims/'unistd.h').write_text('#pragma once\ntypedef int pid_t;\n#define F_OK 0\nstatic inline int access(const char *path,int mode){(void)path;(void)mode;return -1;}\nstatic inline pid_t getpid(void){return 1;}\nstatic inline pid_t gettid(void){return 1;}\n', encoding='utf-8')
+        (shims/'sys/resource.h').write_text('#pragma once\n#define PRIO_PROCESS 0\nstatic inline int setpriority(int which,int who,int value){(void)which;(void)who;(void)value;return 0;}\n', encoding='utf-8')
+        subprocess.run([shutil.which('zig'), 'cc', '-target', 'x86_64-windows-gnu', '-O2', '-UNDEBUG', '-std=c11',
+                        '-Wall', '-Wextra', '-Werror', '-I'+str(shims), '-I'+str(ROOT/'android/host'),
+                        *map(str, (sources[0], sources[2])), '-o', str(binary)], check=True,
+                       capture_output=True, text=True, timeout=90)
+    else:
+        binaries, env = windows_toolchain()
+        objects = []
+        for source in (sources[0], sources[2]):
+            obj = OUT/(source.stem+'.obj'); objects.append(obj)
+            subprocess.run([str(clang), '--target=x86_64-pc-windows-msvc', '-O2', '-std=c11', '-Wall', '-Wextra', '-Werror',
+                            '-I'+str(ROOT/'android/host'), '-c', str(source), '-o', str(obj)], env=env, check=True)
+        subprocess.run([str(binaries/'link.exe'), '/nologo', '/OUT:'+str(binary), *map(str, objects),
+                        'libcmt.lib', 'oldnames.lib', 'kernel32.lib'], env=env, check=True)
     run = subprocess.run([str(binary)], capture_output=True, text=True, timeout=10)
     assert run.returncode == 0 and 'FRAME_PROFILE_FIXTURE_PASS' in run.stdout, (run.returncode, run.stdout, run.stderr)
     rows = verify_output(run.stderr)

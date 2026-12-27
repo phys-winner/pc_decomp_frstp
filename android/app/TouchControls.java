@@ -46,6 +46,7 @@ final class TouchControls extends View {
     /* Context bits 16 temperature, 17 construction hover, 18 worker count,
      * 19 passive HUD, 20 construction tab, 21 road aim; debug.fp.gesture gates them. */
     private static native int nativeContext(float x, float y);
+    private static native int nativeContextPoll(float x, float y);
     private static native long nativeSwipeTarget(float x,float y,int direction);
     private static native long nativeTapTarget(float x,float y,int width,int height);
     private static native boolean nativeTapValid(float x,float y);
@@ -98,7 +99,8 @@ final class TouchControls extends View {
         if(gamepadActive&&gamepadId>=0&&InputDevice.getDevice(gamepadId)==null){
             cancel();gamepadId=-1;invalidate();
         }
-        int next=mode(centerX(),centerY());
+        /* Not mode(): a timer is not a touch. */
+        int next=getWidth()>0&&getHeight()>0?nativeContextPoll(centerX()/getWidth(),centerY()/getHeight()):0;
         developer.poll();
         pollTextEditor();
         if(loading&&hasFrame&&(next&2048)==0){loading=false;invalidate();}

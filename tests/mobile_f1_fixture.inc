@@ -69,5 +69,12 @@ static void check_f1_layout(const CPU *caller){
     color[3]=0;fp_mobile_ui_backing(&draw);assert(f1_backing_calls==before);color[3]=1;
     wr64(n[1]+0x1d8,(uintptr_t)"EXT_MESSAGE_PANEL");fp_mobile_ui_backing(&draw);assert(f1_backing_calls==before);
     fixture_ui_fix("");scale=100;g2_frame(&cpu);
+    /* The flat rectangle above is an option (bit 8). The shipped default, which every later check sees, stretches the
+     * authored darkening behind title, description and choices instead. */
+    assert(setenv("debug.fp.dilemma","",1)==0);test_milliseconds+=1000;
+    wr64(n[1]+0x1d8,(uintptr_t)"EXT_DILEMMA_SMALL_PANEL");scale=200;g2_frame(&cpu);
+    before=f1_backing_calls;fp_mobile_ui_backing(&draw);assert(f1_backing_calls==before);
+    assert(g2_left(n[4])==85&&g2_top(n[4])==60&&rdss(n[4]+0x100)==820&&rdss(n[4]+0x104)==660);
+    scale=100;g2_frame(&cpu);
     puts("{\"f1_economy_header_cases\":192,\"f1_narrative_quad\":true,\"f1_disable_and_ui100_restore\":true}");
 }

@@ -39,12 +39,12 @@ static void check_q26(CPU *caller){
     wr32(card+0x1e0,2);fp_mobile_ui_before(&cpu);
     q26_cursor[0]=1407;q26_cursor[1]=579;q26_held=1;wr32(card+0x1e0,1);
     fp_mobile_ui_before(&cpu);assert(q26_moves==0); // never warp a pressed pointer
-    q26_held=0;fp_mobile_ui_before(&cpu);assert(q26_moves==1&&q26_cursor[0]==0&&q26_cursor[1]==0);
+    q26_held=0;fp_mobile_ui_before(&cpu);assert(q26_moves==1&&q26_cursor[0]==151&&q26_cursor[1]==540);
     fp_mobile_ui_before(&cpu);assert(q26_moves==1); // one suppression per visible opening
     wr32(card+0x1e0,2);fp_mobile_ui_before(&cpu);fixture_q26_probe("101");
     q26_cursor[0]=100;q26_cursor[1]=100;wr32(card+0x1e0,1);fp_mobile_ui_before(&cpu);
     assert(q26_moves==3&&q26_trace[1][0]==1407&&q26_trace[1][1]==579);
-    assert(q26_trace[2][0]==0&&q26_trace[2][1]==0); // actual HIT-centre injection followed by real suppression
+    assert(q26_trace[2][0]==151&&q26_trace[2][1]==540); // actual HIT-centre injection followed by real suppression
     wr32(card+0x1e0,2);fp_mobile_ui_before(&cpu);wr32(card+0x1e0,1);fp_mobile_ui_before(&cpu);
     assert(q26_moves==4); // same token does not inject again after reopening
     wr32(card+0x1e0,2);fp_mobile_ui_before(&cpu);fixture_ui_fix("10");fixture_q26_probe("102");
@@ -53,7 +53,7 @@ static void check_q26(CPU *caller){
     fp_mobile_ui_before(&cpu);assert(q26_moves==5);
     wr32(card+0x1e0,2);fp_mobile_ui_before(&cpu);fixture_ui_fix("");fixture_q26_probe("");
     q26_fail_warp=1;wr32(card+0x1e0,1);fp_mobile_ui_before(&cpu);assert(q26_moves==5);
-    q26_fail_warp=0;fp_mobile_ui_before(&cpu);assert(q26_moves==6&&q26_cursor[0]==0&&q26_cursor[1]==0);
+    q26_fail_warp=0;fp_mobile_ui_before(&cpu);assert(q26_moves==6&&q26_cursor[0]==151&&q26_cursor[1]==540);
     wr32(card+0x1e0,2);fp_mobile_ui_before(&cpu);
     q26_window=0;assert(frostpunk_mobile_submit(8,0,0,0,0));scale=saved_scale;fp_mobile_ui_scale();
     puts("{\"success\":true,\"q26_natural_and_injected_hover_suppression\":true}");

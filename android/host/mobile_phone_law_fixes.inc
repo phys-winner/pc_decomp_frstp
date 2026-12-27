@@ -1,8 +1,12 @@
 /* Relay-1128 g1: phone law/photo/technology layouts. All coordinates are canvas units.
  * Bits in debug.fp.ui_fix DISABLE Q8/Q14/Q21/Q24 respectively. */
-typedef struct {uint64_t node,bit;uint32_t id;unsigned active,flags,owned_flags,picture_saved;float picture[32],color[4],transition;
+/* The fit of phone_fix_text: what it was asked for (slot width, height cap, first scale), what it left in the widget
+ * (font, wrap, wrap height, ink, measured height, requested size, UI scale, canvas; string, line limit) and its result.
+ * same counts the passes that ended with this very state. */
+typedef struct {float asked[3],left[10];uint64_t string;unsigned limit,same;float scale,height;} phone_text_fit_saved;
+typedef struct {uint64_t node,bit;uint32_t id;unsigned active,flags,owned_flags,picture_saved,placement_only;float picture[32],color[4],transition;
     uint64_t order_parent,order_before;uint32_t order_parent_id,order_before_id;
-    unsigned pin_pass,pin_bits,pin_limit;float pin_pos[2],pin_scale[2],pin_size[2],pin_font,pin_wrap[2],pin_center[2];} phone_fix_saved;
+    unsigned pin_pass,pin_bits,pin_limit;float pin_pos[2],pin_scale[2],pin_size[2],pin_font,pin_wrap[2],pin_center[2];phone_text_fit_saved fit;} phone_fix_saved;
 /* Final geometry pin (12-02): recipes run in fp_mobile_ui_before, then native EC7240 may rewrite the same
  * nodes (progress refresh, flows, tab animations), and that frame is drawn: tech names, tab labels and the
  * cost "30" alternated between two states. Every place/box records the node's final local geometry for this
@@ -11,48 +15,19 @@ typedef struct {uint64_t node,bit;uint32_t id;unsigned active,flags,owned_flags,
  * width changes and centred names slide sideways or lose line 2. phone_fix_snapshot_text (end of
  * fp_mobile_ui_before) records +0x3a0 font, +0x37c/+0x380 wrap, +0x384 line limit of every UIText pinned
  * this pass; the reassert rebuilds glyphs with Begin/EndUpdate only when they drifted. */
-static unsigned phone_fix_pass=1,phone_fix_text_repairs;
+static unsigned phone_fix_pass=1,phone_fix_text_repairs,phone_fix_layouts; /* layouts: texts our recipes laid out */
 static phone_layout_registry phone_fix_registry;
-/* Mark only identities reached from complete live screen trees, never historical
- * guest pointers. No collection runs inside a native callback: surviving records
- * keep their page/slot addresses, and vacant slots are reused on later layouts. */
-static unsigned phone_layout_mark_live(uint64_t node,unsigned depth,unsigned *budget){
-    if(node<0x10000||(node&7)||depth>40||!*budget)return 0;
-    uint64_t type=rd64(node);
-    if(type<GVA(0x141C00000)||type>=GVA(0x142500000)||!rd32(node+0x1e4))return 0;
-    --*budget;
+/* At the start of a pass, once in 256 additions. As in the widget tables only a deleted widget loses its entry: the
+ * engine takes living ones off the screen and puts them back later (the cards of the social comments, 141A55730), and
+ * noted again their phone geometry would become the authored one. Surviving entries keep their page and slot. */
+static void phone_layout_collect(void){
     phone_layout_registry *registries[]={&law_photo_registry,&phone_fix_registry};
     for(unsigned n=0;n<2;++n){phone_layout_registry *r=registries[n];
-        int slot=r->capacity?ui_index_find(r->index,r->capacity-1,node,rd32(node+0x1e4)):-1;
-        if(slot>=0)r->identities[slot].index=1;
-    }
-    unsigned count=0;
-    for(uint64_t child=rd64(node+0x220);child;child=rd64(child+0x240)){
-        if(count++==512||child<0x10000||(child&7)||rd64(child+0x230)!=node
-           ||!phone_layout_mark_live(child,depth+1,budget))return 0;
-    }
-    return 1;
-}
-static void phone_layout_collect(uint64_t screen){
-    phone_layout_registry *registries[]={&law_photo_registry,&phone_fix_registry};
-    if(law_photo_registry.added<256&&phone_fix_registry.added<256)return;
-    for(unsigned n=0;n<2;++n)for(unsigned i=0;i<registries[n]->slots;++i)registries[n]->identities[i].index=0;
-    unsigned budget=262144;
-    if(!phone_layout_mark_live(screen,0,&budget))return;
-    uint64_t data=rd64(GVA(0x1429822D0));int32_t count=(int32_t)rd32(GVA(0x1429822D0)+8);
-    if(count<0||count>64||(!data&&count))return;
-    for(int32_t i=0;i<count;++i){
-        uint64_t handle=rd64(data+8ull*(unsigned)i),root=handle?rd64(handle):0;
-        if(root&&root!=screen&&!phone_layout_mark_live(root,0,&budget))return;
-    }
-    /* Commit only after a complete scan. Clear host metadata, not guest memory. */
-    for(unsigned n=0;n<2;++n){phone_layout_registry *r=registries[n];
-        if(!r->capacity)continue;
+        if(r->added<256)continue;
+        for(unsigned i=0;i<r->slots;++i)if(ui_table_gone(r->identities[i].handle))memset(&r->identities[i],0,sizeof(*r->identities));
         memset(r->index,0,r->capacity*sizeof(*r->index));r->count=0;r->next_free=0;r->added=0;
-        for(unsigned i=0;i<r->slots;++i){ui_index_slot *identity=&r->identities[i];
-            if(identity->node&&identity->index){
-                ui_index_add(r->index,r->capacity-1,identity->node,identity->id,(int)i);++r->count;
-            }else memset(identity,0,sizeof(*identity));
+        for(unsigned i=0;i<r->slots;++i)if(r->identities[i].node){
+            ui_index_add(r->index,r->capacity-1,r->identities[i].node,r->identities[i].id,(int)i);++r->count;
         }
     }
 }
@@ -104,7 +79,23 @@ static void phone_fix_restore(CPU *cpu,uint64_t node){
     unsigned current=rd32(node+0x1e0)&saved->owned_flags,wanted=saved->flags&saved->owned_flags;
     if(wanted&~current)call_value(cpu,UINT64_C(0x140EC0F60),node,wanted&~current);
     if(current&~wanted)call_value(cpu,UINT64_C(0x140EBE470),node,current&~wanted);
-    law_photo_restore(cpu,node);if(rd64(node)==GVA(0x141DA74C8))technology_restore(cpu,node);saved->active=0;
+    if(saved->placement_only){
+        law_photo_saved *base=phone_layout_find(&law_photo_registry,node,saved->id,sizeof(*base));
+        if(base&&base->active){
+            unsigned changed=0;
+            if(rdss(node+0xc0)==saved->pin_pos[0]&&rdss(node+0xc4)==saved->pin_pos[1]){
+                wrss(node+0xc0,base->base.x);wrss(node+0xc4,base->base.y);changed=1;
+            }
+            if(rdss(node+0xf0)==saved->pin_scale[0]&&rdss(node+0xf4)==saved->pin_scale[1]){
+                wrss(node+0xf0,base->base.sx);wrss(node+0xf4,base->base.sy);changed=1;
+            }
+            if(changed)call_value(cpu,UINT64_C(0x140F95A20),node,0);
+            base->active=0;
+        }
+    } else {
+        law_photo_restore(cpu,node);if(rd64(node)==GVA(0x141DA74C8))technology_restore(cpu,node);
+    }
+    saved->active=0;
 }
 static void phone_fix_flags(CPU *cpu,uint64_t node,uint64_t bit,unsigned mask,unsigned wanted){
     if(!phone_fix_mark(node,bit))return;
@@ -130,6 +121,17 @@ static void phone_photo_backing(uint64_t node){
     const float black[4]={0,0,0,.94f};memcpy((void*)(uintptr_t)(node+0x120),black,sizeof(black));
     wrss(node+0x340,0);
 }
+static unsigned phone_fix_pin_enabled(void);
+/* Native SetSize (140EC4C70) queues the pivot +0xd0 together with the size: with the layout object at +0x1e8 in
+ * mode 0 (+0x134) it is minus half the size. Another thread runs that queue. Two recipes ask for two sizes of a
+ * TECH_NAME in every pass (ui_row_text row 1: width + 12, then phone_fix_box), so the live pivot belongs to either
+ * one, and a name centred with the other one stood 6 units * scale to the side for a frame. The size requested
+ * last (+0x210) is known at once, and its pivot is the one the frame is drawn with. */
+static void phone_fix_pivot(uint64_t node,float pivot[2]){
+    uint64_t layout=phone_fix_pin_enabled()&16?rd64(node+0x1e8):0;
+    unsigned follows=layout&&!rd32(layout+0x134);
+    for(unsigned i=0;i<2;++i)pivot[i]=follows?-.5f*rdss(node+0x210+4*i):rdss(node+0xd0+4*i);
+}
 /* A legacy recipe can queue .55/zero while the getter still reports last frame's
  * .72/.7. A cached setter then skips our correction. Always submit the final g1
  * transform, and finish requested-size changes with native SetActualSize. */
@@ -149,7 +151,8 @@ static void phone_fix_place(CPU *cpu,uint64_t node,float left,float top,float sc
             memcpy((void*)(uintptr_t)(node+0xf0),scale,16);
             call_value(cpu,UINT64_C(0x140F95A20),node,0);
         }
-        float position[4]={(left-x)/sx-rdss(node+0xd0)*scale[0],(top-y)/sy-rdss(node+0xd4)*scale[1],rdss(node+0xc8),rdss(node+0xcc)};
+        float pivot[2];phone_fix_pivot(node,pivot);
+        float position[4]={(left-x)/sx-pivot[0]*scale[0],(top-y)/sy-pivot[1]*scale[1],rdss(node+0xc8),rdss(node+0xcc)};
         call(cpu,UINT64_C(0x140EC3FD0),node,position,0,0,0);
         call(cpu,UINT64_C(0x140F99F00),node,position,0,0,0);
         phone_fix_saved *e=phone_layout_find(&phone_fix_registry,node,rd32(node+0x1e4),sizeof(phone_fix_saved));
@@ -173,20 +176,23 @@ static void phone_fix_box(CPU *cpu,uint64_t node,uint64_t bit,float x,float y,fl
     phone_fix_place(cpu,node,x,y,scale,scale);law_photo_placing=placing;
     phone_fix_saved *e=phone_layout_find(&phone_fix_registry,node,rd32(node+0x1e4),sizeof(phone_fix_saved));
     if(e&&e->node==node&&e->pin_pass==phone_fix_pass){
-        e->pin_bits|=2;e->pin_size[0]=rdss(node+0x100);e->pin_size[1]=rdss(node+0x104);
+        /* The requested size, not the live one: the queue thread can have set another recipe's size since. */
+        e->pin_bits|=2;e->pin_size[0]=w/scale;e->pin_size[1]=h/scale;
     }
 }
 /* debug.fp.fix_pin: bit 1 geometry, bit 2 text layout, bit 4 re-centre with the final ink, bit 8 legacy
- * technology placement yields to phone-owned nodes (default 15; 0 = off).
- * debug.fp.fix_pin_log=1 logs FP_PIN_TEXT lines (node, drifted fields) for up to 400 text repairs. */
+ * technology placement yields to phone-owned nodes, bit 16 pivot of the size requested last (phone_fix_pivot),
+ * bit 32 a settled text is not laid out again (phone_fix_text_settled) (default 63; 0 = off).
+ * debug.fp.fix_pin_log=1 logs FP_PIN_TEXT lines (node, drifted fields) for up to 400 text repairs, and every
+ * 128 passes FP_TEXT_LAYOUTS, the number of texts the recipes have laid out so far. */
 static unsigned phone_fix_pin_log,phone_pin_trace,phone_ui_depth;
 static unsigned phone_fix_pin_enabled(void){
-    static unsigned calls,value=15;
+    static unsigned calls,value=63;
     if(!(calls++&63)){
-        value=15;phone_fix_pin_log=0;phone_pin_trace=0;
+        value=63;phone_fix_pin_log=0;phone_pin_trace=0;
 #ifdef __ANDROID__
         char text[PROP_VALUE_MAX]={0};
-        if(__system_property_get("debug.fp.fix_pin",text)>0&&text[0]>='0'&&text[0]<='9')value=(unsigned)atoi(text)&15;
+        if(__system_property_get("debug.fp.fix_pin",text)>0&&text[0]>='0'&&text[0]<='9')value=(unsigned)atoi(text)&63;
         text[0]=0;
         if(__system_property_get("debug.fp.fix_pin_log",text)>0&&text[0]=='1')phone_fix_pin_log=1;
         text[0]=0;
@@ -205,14 +211,21 @@ static unsigned phone_fix_owned(uint64_t node){
     return e&&e->node==node&&e->active&&(e->pin_bits&1)&&phone_ui_fix(e->bit);
 }
 #define PHONE_FIX_SLOT(r,i) ((phone_fix_saved*)((char*)(r)->pages[(i)/128]+((i)%128)*sizeof(phone_fix_saved)))
-/* cam13 trace (debug.fp.pin_trace=1): one pinned TECH_NAME per UI call, up to 4000 lines of
+/* cam13 trace (debug.fp.pin_trace=1): one pinned TECH_NAME per UI call, up to 12000 lines of
  * FP_PIN_TRACE tag t_us depth pass screen node pin_pass x pin_x ink font. Tags: B = end of
- * fp_mobile_ui_before, H = SetPosition hook (x = requested), A = start of fp_mobile_ui_after. */
+ * fp_mobile_ui_before, H = SetPosition hook (x = requested), A = start of fp_mobile_ui_after,
+ * C = centred by the recipe, R = re-centred by phone_fix_snapshot_text. */
 static uint64_t phone_pin_trace_node;
+#ifdef __ANDROID__
+#include <unistd.h>
+#define PHONE_TRACE_TID ((int)gettid())
+#else
+#define PHONE_TRACE_TID 0
+#endif
 static void phone_pin_trace_log(const char *tag,uint64_t screen,float requested){
     static unsigned lines;
     phone_fix_pin_enabled();
-    if(!phone_pin_trace||lines>=4000)return;
+    if(!phone_pin_trace||lines>=12000)return;
     phone_layout_registry *r=&phone_fix_registry;
     phone_fix_saved *e=NULL;
     if(phone_pin_trace_node){
@@ -230,10 +243,11 @@ static void phone_pin_trace_log(const char *tag,uint64_t screen,float requested)
     uint64_t node=phone_pin_trace_node;
     struct timespec now;clock_gettime(CLOCK_MONOTONIC,&now);
     ++lines;
-    fprintf(stderr,"FP_PIN_TRACE %s t=%llu depth=%u pass=%u screen=%llx node=%llx pin_pass=%u x=%.2f pin_x=%.2f req=%.2f ink=%.2f font=%.2f\n",
-        tag,(unsigned long long)now.tv_sec*1000000ull+(unsigned long long)now.tv_nsec/1000,phone_ui_depth,phone_fix_pass,
+    fprintf(stderr,"FP_PIN_TRACE %s t=%llu tid=%d depth=%u pass=%u screen=%llx node=%llx pin_pass=%u x=%.2f pin_x=%.2f req=%.2f ink=%.2f font=%.2f"
+        " pivot=%.2f w=%.2f req_w=%.2f\n",
+        tag,(unsigned long long)now.tv_sec*1000000ull+(unsigned long long)now.tv_nsec/1000,PHONE_TRACE_TID,phone_ui_depth,phone_fix_pass,
         (unsigned long long)screen,(unsigned long long)node,e->pin_pass,rdss(node+0xc0),e->pin_pos[0],requested,
-        rdss(node+0x4d0),rdss(node+0x3a0));
+        rdss(node+0x4d0),rdss(node+0x3a0),rdss(node+0xd0),rdss(node+0x100),rdss(node+0x210));
 }
 /* cam13 (12-02): TECH_NAME pins jumped 41 -> 46.6/49.2/58.2 for one pass: phone_fix_center_text read
  * +0x4d0 ink mid-recipe, 11-34 units narrower than the settled 87.45, and centred with it. Centred texts keep
@@ -243,6 +257,7 @@ static void phone_fix_snapshot_text(CPU *cpu){
     phone_layout_registry *r=&phone_fix_registry;
     if(applied_scale<=100||!r->capacity)return;
     unsigned mode=phone_fix_pin_enabled();
+    if(phone_fix_pin_log&&!(phone_fix_pass&127))fprintf(stderr,"FP_TEXT_LAYOUTS pass=%u layouts=%u\n",phone_fix_pass,phone_fix_layouts);
     for(unsigned i=0;i<r->slots;++i){
         uint64_t node=r->identities[i].node;if(!node)continue;
         phone_fix_saved *e=PHONE_FIX_SLOT(r,i);
@@ -254,11 +269,13 @@ static void phone_fix_snapshot_text(CPU *cpu){
         if(!(mode&4)||!(e->pin_bits&8))continue;
         float ink=rdss(node+0x4d0),f0=rdss(node+0xf0);
         if(!isfinite(ink)||ink<=0||!isfinite(f0)||f0<=0)continue;
-        float target=e->pin_center[0]+fmaxf(0,e->pin_center[1]-ink*f0)*.5f-rdss(node+0xd0)*f0;
+        float pivot[2];phone_fix_pivot(node,pivot);
+        float target=e->pin_center[0]+fmaxf(0,e->pin_center[1]-ink*f0)*.5f-pivot[0]*f0;
         if(!isfinite(target)||fabsf(target-e->pin_pos[0])<=.01f)continue;
         if(phone_pin_trace&&node==phone_pin_trace_node)
-            fprintf(stderr,"FP_PIN_TRACE R pass=%u node=%llx pin_x=%.2f->%.2f ink=%.2f f0=%.4f\n",phone_fix_pass,
-                (unsigned long long)node,e->pin_pos[0],target,ink,f0);
+            fprintf(stderr,"FP_PIN_TRACE R pass=%u node=%llx pin_x=%.2f->%.2f ink=%.2f f0=%.4f tid=%d pivot=%.2f w=%.2f req_w=%.2f center=%.2f,%.2f\n",
+                phone_fix_pass,(unsigned long long)node,e->pin_pos[0],target,ink,f0,PHONE_TRACE_TID,rdss(node+0xd0),rdss(node+0x100),
+                rdss(node+0x210),e->pin_center[0],e->pin_center[1]);
         e->pin_pos[0]=target;
         float position[4]={target,e->pin_pos[1],rdss(node+0xc8),rdss(node+0xcc)};
         call(cpu,UINT64_C(0x140F99F00),node,position,0,0,0);
@@ -304,11 +321,41 @@ static void phone_fix_reassert(CPU *cpu){
         }
     }
 }
+/* Two recipes want two layouts of a TECH_NAME: ui_row_text row 1 looks for a font in the width of the last pass + 12,
+ * then phone_fix_text looks for a scale in its own slot. Each undid the other, so every name was laid out 7-8 times in
+ * every pass. Both are functions of the widget's state and of the slot: once two passes in a row ended where they
+ * began, the next ones do too, and both can leave the text alone until something differs. */
+static void phone_fix_text_state(uint64_t node,phone_text_fit_saved *fit){
+    static const unsigned at[]={0x3a0,0x37c,0x380,0x4d0,0x4d4,0x210,0x214};
+    for(unsigned i=0;i<7;++i)fit->left[i]=rdss(node+at[i]);
+    fit->left[7]=applied_scale;fit->left[8]=rdss(GVA(0x142980E60));fit->left[9]=rdss(GVA(0x142980E64));
+    fit->string=rd64(node+0x3e8);fit->limit=rd8(node+0x384);
+}
+static unsigned phone_fix_text_unchanged(const phone_text_fit_saved *a,const phone_text_fit_saved *b){
+    return !memcmp(a->left,b->left,sizeof(a->left))&&a->string==b->string&&a->limit==b->limit;
+}
+static unsigned phone_fix_text_settled(uint64_t node){
+    if(!(phone_fix_pin_enabled()&32)||!phone_fix_owned(node))return 0;
+    phone_fix_saved *e=phone_layout_find(&phone_fix_registry,node,rd32(node+0x1e4),sizeof(*e));
+    phone_text_fit_saved now;phone_fix_text_state(node,&now);
+    /* A pass that begins somewhere else (the engine asked for another size) and ends here again proves nothing: row 1
+     * keeps the size it began with, and would go on from it. */
+    if(!phone_fix_text_unchanged(&now,&e->fit))e->fit.same=0;
+    return e->fit.same>=2;
+}
 /* Rebuild native glyph metrics after changing wrap; fit the measured paragraph to its slot.
  * Font objects and native strings are never replaced, so scale-off restores their original metrics. */
 static float phone_fix_text(CPU *cpu,uint64_t node,uint64_t bit,float x,float y,float w,float cap,float scale){
     if(!node||rd64(node)!=GVA(0x141DED7D8)||cap<=0)return 0;
     if(!phone_fix_mark(node,bit))return 0;
+    phone_fix_saved *e=phone_layout_find(&phone_fix_registry,node,rd32(node+0x1e4),sizeof(*e));
+    phone_text_fit_saved now={.asked={w,cap,scale}};
+    if(phone_fix_pin_enabled()&32){
+        phone_fix_text_state(node,&now);
+        if(e->fit.same>=2&&!memcmp(now.asked,e->fit.asked,sizeof(now.asked))&&phone_fix_text_unchanged(&now,&e->fit)){
+            phone_fix_box(cpu,node,bit,x,y,w,fmaxf(1,e->fit.height),e->fit.scale);return e->fit.height;
+        }
+    }
     float measured=1;
     for(unsigned fit=0;fit<8;++fit){
         mobile_message_wrap(cpu,node,w/scale,0,1);
@@ -323,7 +370,11 @@ static float phone_fix_text(CPU *cpu,uint64_t node,uint64_t bit,float x,float y,
         if(next==scale)break;scale=next;
     }
     float h=fminf(cap,measured*scale);
-    phone_fix_box(cpu,node,bit,x,y,w,fmaxf(1,h),scale);return h;
+    phone_fix_box(cpu,node,bit,x,y,w,fmaxf(1,h),scale);
+    phone_fix_text_state(node,&now);now.scale=scale;now.height=h;
+    if(!memcmp(now.asked,e->fit.asked,sizeof(now.asked))&&phone_fix_text_unchanged(&now,&e->fit)
+       &&scale==e->fit.scale&&h==e->fit.height)now.same=e->fit.same<2?e->fit.same+1:2;
+    e->fit=now;return h;
 }
 /* UIText's measured glyph block is left aligned even with a wide wrap box. */
 static void phone_fix_center_text(CPU *cpu,uint64_t node,uint64_t bit,float left,float top,float width,float cap,float scale){
@@ -331,11 +382,14 @@ static void phone_fix_center_text(CPU *cpu,uint64_t node,uint64_t bit,float left
     float x,y,sx,sy;parent_transform(node,&x,&y,&sx,&sy);
     float actual=sx*rdss(node+0xf0),actual_y=sy*rdss(node+0xf4),ink=rdss(node+0x4d0);
     if(!isfinite(ink)||ink<=0)ink=rdss(node+0x100);
-    if(phone_pin_trace&&node==phone_pin_trace_node)
-        fprintf(stderr,"FP_PIN_TRACE C pass=%u node=%llx ink=%.2f f0=%.4f actual=%.4f sx=%.4f left=%.2f width=%.2f font=%.2f wrap=%.1f lines=%.1f\n",
-            phone_fix_pass,(unsigned long long)node,ink,rdss(node+0xf0),actual,sx,left,width,rdss(node+0x3a0),rdss(node+0x37c),rdss(node+0x4d4));
+    float pivot=rdss(node+0xd0),actual_w=rdss(node+0x100);
     phone_fix_place(cpu,node,left+fmaxf(0,width-ink*actual)*.5f,top,actual,actual_y);
     phone_fix_saved *e=phone_layout_find(&phone_fix_registry,node,rd32(node+0x1e4),sizeof(*e));
+    if(phone_pin_trace&&node==phone_pin_trace_node)
+        fprintf(stderr,"FP_PIN_TRACE C pass=%u node=%llx ink=%.2f f0=%.4f actual=%.4f sx=%.4f left=%.2f width=%.2f font=%.2f wrap=%.1f lines=%.1f"
+            " tid=%d pin_x=%.2f pivot=%.2f->%.2f w=%.2f->%.2f req_w=%.2f\n",
+            phone_fix_pass,(unsigned long long)node,ink,rdss(node+0xf0),actual,sx,left,width,rdss(node+0x3a0),rdss(node+0x37c),rdss(node+0x4d4),
+            PHONE_TRACE_TID,e?e->pin_pos[0]:0.f,pivot,rdss(node+0xd0),actual_w,rdss(node+0x100),rdss(node+0x210));
     if(e&&e->node==node&&e->pin_pass==phone_fix_pass&&(e->pin_bits&1)&&sx>0){
         e->pin_center[0]=(left-x)/sx;e->pin_center[1]=width/sx;e->pin_bits|=8;
     }
@@ -455,8 +509,9 @@ static int phone_technology_position(CPU *cpu,void (*original)(CPU*)){
         if(isfinite(ink)&&ink>0&&isfinite(actual)&&actual>0)left+=fmaxf(0,w-ink*actual)*.5f;
     }
     float position[4];uint64_t input=cpu->rdx;memcpy(position,(void*)(uintptr_t)input,16);
-    position[0]=(left-x)/sx-rdss(node+0xd0)*rdss(node+0xf0);
-    position[1]=(top-y)/sy-rdss(node+0xd4)*rdss(node+0xf4);
+    float pivot[2];phone_fix_pivot(node,pivot);
+    position[0]=(left-x)/sx-pivot[0]*rdss(node+0xf0);
+    position[1]=(top-y)/sy-pivot[1]*rdss(node+0xf4);
     /* cam12: native calls SetPosition mid-refresh, when +0x4d0 ink can differ from the recipe's, so the centred
      * names jumped 6*scale between two x values (8 dumps, 12-02). Once the recipe has pinned the node, its final
      * local position is the only truth. */
@@ -804,43 +859,84 @@ static void phone_technology_recipe(CPU *cpu,uint64_t node,float width,float hei
         }
     }
 }
-/* Q21: the social shell is empty in the dumps. Its exact named child recipe was
- * decoded read-only from SocialComments (archive key 1446027421); no names are guessed. */
-static void phone_signing_node(CPU *cpu,uint64_t node,unsigned social,float width,float height){
+typedef struct {float left,top,width;} phone_flash_slot;
+static phone_flash_slot phone_newsflash_slot(float width,float height){
+    /* At UI200 the tutorial ribbon paints through canvas x145. Reserve that
+     * lane plus 15 units, and keep the original vertical band above objectives.
+     * Dropping the entire toast below the ribbon doesn't leave room for its
+     * lower rule and close target above the quest. Fit into the right lane on
+     * a narrow canvas, but keep the original centre when there is space. */
+    const float hud_right=145, gap=15, margin=16;
+    float aspect=frostpunk_display_aspect?frostpunk_display_aspect():16.f/9.f;
+    float visible_right=width-fmaxf(0,(width-height*aspect)*.5f);
+    float lane=hud_right+gap,w=fminf(500,visible_right-lane-margin);
+    return (phone_flash_slot){fmaxf(lane,fminf((width-w)*.5f,visible_right-margin-w)),height*.20f,w};
+}
+/* Q21: 141A55320 looks up FRAME and retains it at controller +0xd0;
+ * 141A55184 (also dequeue) attaches the pooled COMMENT_PANEL to that holder.
+ * Dock the holder even when empty. Only its transform is phone-owned: native
+ * still lays out the portrait, button, nine-slice and clip in parent-local units,
+ * and owns COMMENT_PANEL/text_anim Position, bg Size and older-card restacking. */
+static void phone_resident_frame(CPU *cpu,uint64_t frame,float width,float height){
+    if(!frame)return;
+    phone_fix_restore(cpu,frame);
+    if(applied_scale<=100||!phone_ui_fix(PHONE_FIX_SIGNING))return;
+    float aspect=frostpunk_display_aspect?frostpunk_display_aspect():16.f/9.f;
+    float inset=fmaxf(0,(width-height*aspect)*.5f);
+    /* COMMENT_PANEL Position is not its top left. The measured SHOW art
+     * ends ~287 units from FRAME, consistent with the half-size pivot:
+     * 410 - .87*277.5/2. HIDE button bottom is 86 + .87*(24+11+46.08
+     * - 60.9/2) = 130.05. Keep that entire sweep inside the canvas and
+     * the settled row below the adoption emblem, above bottom controls. */
+    const float art_right=292,hide_bottom=131;
+    float zoom=fminf(1.10f,(width-2*inset-24)/302),x,y,sx,sy;
+    parent_transform(frame,&x,&y,&sx,&sy);
+    if(zoom<=0||height<=160||sx<=0||sy<=0)return;
+    uint32_t id=rd32(frame+0x1e4);
+    phone_fix_saved *old=phone_layout_find(&phone_fix_registry,frame,id,sizeof(*old));
+    unsigned taking=!old||!old->active;
+    if(!phone_fix_mark(frame,PHONE_FIX_SIGNING))return;
+    phone_fix_saved *saved=phone_layout_find(&phone_fix_registry,frame,id,sizeof(*saved));
+    law_photo_saved *base=phone_layout_find(&law_photo_registry,frame,id,sizeof(*base));
+    saved->placement_only=1;
+    float cx=rdss(frame+0xc0),cy=rdss(frame+0xc4),csx=rdss(frame+0xf0),csy=rdss(frame+0xf4);
+    if(taking||cx!=saved->pin_pos[0]||cy!=saved->pin_pos[1]){base->base.x=cx;base->base.y=cy;}
+    if(taking||csx!=saved->pin_scale[0]||csy!=saved->pin_scale[1]){base->base.sx=csx;base->base.sy=csy;}
+    saved->pin_scale[0]=zoom/sx;saved->pin_scale[1]=zoom/sy;
+    saved->pin_pos[0]=(width-inset-12-art_right*zoom-x)/sx-rdss(frame+0xd0)*saved->pin_scale[0];
+    saved->pin_pos[1]=(height-5-hide_bottom*zoom-y)/sy-rdss(frame+0xd4)*saved->pin_scale[1];
+    /* Mirror just the live transform and invalidate as the native consumer does.
+     * No queued phone write can outlive release; dock, anchors, size, margins
+     * and pivot stay native. Recompute from the live parent in BOTH UI phases. */
+    if(cx!=saved->pin_pos[0]||cy!=saved->pin_pos[1]||csx!=saved->pin_scale[0]||csy!=saved->pin_scale[1]){
+        wrss(frame+0xc0,saved->pin_pos[0]);wrss(frame+0xc4,saved->pin_pos[1]);
+        wrss(frame+0xf0,saved->pin_scale[0]);wrss(frame+0xf4,saved->pin_scale[1]);
+        call_value(cpu,UINT64_C(0x140F95A20),frame,0);
+    }
+}
+static void phone_resident_screen(CPU *cpu,uint64_t screen){
+    if(rd64(screen)!=GVA(0x141D7B0B0)||rd8(screen+0x2d5))return;
+    if(applied_scale<=100&&!phone_fix_registry.count)return;
+    uint64_t frame=law_photo_child(screen,"FRAME");if(!frame)return;
+    const char *lanes[]={"HUD","SEQUENCE_HUD"};
+    const char *shells[]={"EXT_SOCIAL_COMMENTS_PANEL","EXT_SEQUENCE_SOCIAL_COMMENTS_PANEL"};
+    float width=rdss(GVA(0x142980E60)),height=rdss(GVA(0x142980E64));
+    /* Use the named paths even while hidden. Native may reveal a shell, or
+     * move its parents, during EC7240. Do not retain a tree pointer across it. */
+    for(unsigned i=0;i<2;++i){
+        uint64_t hud=law_photo_child(frame,lanes[i]);if(!hud)continue;
+        uint64_t bottom=law_photo_child(hud,"BOTTOM");if(!bottom)continue;
+        uint64_t panel=law_photo_child(bottom,"Bottom_Panel");if(!panel)continue;
+        uint64_t shell=law_photo_child(panel,shells[i]);if(shell)phone_resident_frame(cpu,law_photo_child(shell,"FRAME"),width,height);
+    }
+}
+static void phone_signing_node(CPU *cpu,uint64_t node,float width,float height){
     unsigned bit=PHONE_FIX_SIGNING;
     const char *name=law_photo_name(node);if(!name)return;
     uint64_t parent=rd64(node+0x230);const char *pn=parent?law_photo_name(parent):NULL;
-    if(social){
-        if(!strncmp(name,"EXT_",4)||!strcmp(name,"FRAME")){
-            phone_fix_box(cpu,node,bit,0,0,width,height,1);return;
-        }
-        uint64_t card=law_photo_ancestor(node,"COMMENT_PANEL");if(!card)return;
-        unsigned index=0,total=0,guard=0;uint64_t holder=rd64(card+0x230);
-        for(uint64_t c=rd64(holder+0x220);c&&guard++<128;c=rd64(c+0x240)){
-            const char *cn=law_photo_name(c);
-            if(cn&&!strcmp(cn,"COMMENT_PANEL")&&ui_visible_chain(c)){if(c==card)index=total;++total;}
-        }
-        if(!total)total=1;
-        float w=fminf(360,(width-32-8*(total-1))/total),rh=fminf(92,height-240);
-        float left=width-12-total*w-8*(total-1)+index*(w+8),top=height-58-rh;
-        if(!strcmp(name,"COMMENT_PANEL"))phone_fix_box(cpu,node,bit,left,top,w,rh,1);
-        else if(!strcmp(name,"bg")||!strcmp(name,"bg_blur")||!strcmp(name,"bg_hue")||!strcmp(name,"bg_stroke"))phone_fix_box(cpu,node,bit,left,top,w,rh,1);
-        else if(pn&&(!strcmp(pn,"bg_blur")||!strcmp(pn,"bg_hue")||!strcmp(pn,"bg_stroke"))){
-            float edge=fminf(36,w*.2f);
-            if(!strcmp(name,"left_side"))phone_fix_box(cpu,node,bit,left,top,edge,rh,1);
-            else if(!strcmp(name,"center"))phone_fix_box(cpu,node,bit,left+edge,top,w-2*edge,rh,1);
-            else if(!strcmp(name,"right_side"))phone_fix_box(cpu,node,bit,left+w-edge,top,edge,rh,1);
-        }
-        else if(!strcmp(name,"text_clip"))phone_fix_box(cpu,node,bit,left+54,top+4,w-48,rh-8,1);
-        else if(!strcmp(name,"text_anim"))phone_fix_box(cpu,node,bit,left+54,top+4,w-48,rh-8,1);
-        else if(!strcmp(name,"TEXT_NAME"))phone_fix_text(cpu,node,bit,left+70,top+7,w-86,22,1.4f);
-        else if(!strcmp(name,"TEXT_COMMENT"))phone_fix_text(cpu,node,bit,left+70,top+32,w-86,rh-38,1.35f);
-        else if(!strcmp(name,"portrait_mask"))phone_fix_box(cpu,node,bit,left+8,top+8,56,56,.875f);
-        else if(!strcmp(name,"PORTRAIT"))phone_fix_box(cpu,node,bit,left+10,top+12,50,50,50.f/57);
-        else if(!strcmp(name,"MAIN_BUTTON"))phone_fix_box(cpu,node,bit,left,top,w,rh,1);
-        return;
-    }
-    float w=fminf(500,width-32),left=(width-w)*.5f,top=height*.20f;
+    phone_flash_slot slot=phone_newsflash_slot(width,height);
+    float w=slot.width,left=slot.left,top=slot.top;
+    if(w<=120)return;
     if(!strncmp(name,"EXT_",4)||!strcmp(name,"FRAME")||!strcmp(name,"ANI"))phone_fix_box(cpu,node,bit,left,top,w,128,1);
     else if(!strcmp(name,"background"))phone_fix_box(cpu,node,bit,left,top,w,112,1);
     else if(pn&&!strcmp(pn,"background")&&(!strcmp(name,"bg")||!strcmp(name,"blur")))phone_fix_box(cpu,node,bit,left,top,w,112,1);
@@ -848,7 +944,7 @@ static void phone_signing_node(CPU *cpu,uint64_t node,unsigned social,float widt
     else if(!strcmp(name,"header_bg"))phone_fix_box(cpu,node,bit,left,top,w,32,1);
     else if(!strcmp(name,"TITLE_TEXT"))phone_fix_text(cpu,node,bit,left+20,top+6,w-40,26,1.1f);
     else if(!strcmp(name,"NOTIFICATION_TEXT"))phone_fix_text(cpu,node,bit,left+20,top+42,w-40,60,1.3f);
-    else if(!strcmp(name,"icon"))phone_fix_box(cpu,node,bit,width*.5f-18,top+102,36,36,1);
+    else if(!strcmp(name,"icon"))phone_fix_box(cpu,node,bit,left+w*.5f-18,top+102,36,36,1);
     else if(!strcmp(name,"CLOSE_BUTTON"))phone_fix_box(cpu,node,bit,left,top,w,128,1);
     else if(!strcmp(name,"left_decoration")){phone_fix_mark(node,bit);phone_fix_place(cpu,node,left,top+70,.6f,.6f);}
     else if(!strcmp(name,"right_decoration")){phone_fix_mark(node,bit);phone_fix_place(cpu,node,left+w,top+70,-.6f,.6f);}
@@ -863,9 +959,10 @@ static unsigned phone_signing_layout(CPU *cpu,uint64_t node,float width,float he
     unsigned flash=!strcmp(name,"EXT_NEWSFLASH_MILESTONE_NOTIFICATION_PANEL")||!strcmp(name,"EXT_NEWSFLASH_NOTIFICATION_PANEL");
     if(!social&&!flash)return 0;
     unsigned enabled=applied_scale>100&&phone_ui_fix(PHONE_FIX_SIGNING);
+    if(social)return enabled; /* Do not run generic phone layout on the native cards. */
     uint64_t stack[256];unsigned count=0;stack[count++]=node;
     while(count&&*budget){uint64_t child=stack[--count];--*budget;phone_fix_restore(cpu,child);
-        if(enabled)phone_signing_node(cpu,child,social,width,height);
+        if(enabled)phone_signing_node(cpu,child,width,height);
         unsigned n=0;for(uint64_t c=rd64(child+0x220);c&&n++<128&&count<256;c=rd64(c+0x240))stack[count++]=c;
     }
     (void)depth;return enabled;
@@ -876,14 +973,13 @@ static unsigned phone_signing_layout(CPU *cpu,uint64_t node,float width,float he
 static int phone_signing_position(CPU *cpu,void (*original)(CPU*)){
     if(applied_scale<=100||!phone_ui_fix(PHONE_FIX_SIGNING)||!cpu->rdx)return 0;
     uint64_t node=cpu->rcx;const char *name=law_photo_name(node);if(!name)return 0;
-    unsigned social=!strcmp(name,"EXT_SOCIAL_COMMENTS_PANEL")||!strcmp(name,"EXT_SEQUENCE_SOCIAL_COMMENTS_PANEL");
-    unsigned flash=!strcmp(name,"EXT_NEWSFLASH_NOTIFICATION_PANEL")||!strcmp(name,"EXT_NEWSFLASH_MILESTONE_NOTIFICATION_PANEL");
-    if(!social&&!flash)return 0;
+    if(strcmp(name,"EXT_NEWSFLASH_NOTIFICATION_PANEL")&&strcmp(name,"EXT_NEWSFLASH_MILESTONE_NOTIFICATION_PANEL"))return 0;
     float width=rdss(GVA(0x142980E60)),height=rdss(GVA(0x142980E64)),x,y,sx,sy;
     parent_transform(node,&x,&y,&sx,&sy);if(sx<=0||sy<=0)return 0;
+    phone_flash_slot slot=phone_newsflash_slot(width,height);if(slot.width<=120)return 0;
     float position[4];uint64_t input=cpu->rdx;memcpy(position,(void*)(uintptr_t)input,16);
-    position[0]=((social?0:(width-fminf(500,width-32))*.5f)-x)/sx-rdss(node+0xd0)*rdss(node+0xf0);
-    position[1]=((social?0:height*.20f)-y)/sy-rdss(node+0xd4)*rdss(node+0xf4);
+    position[0]=(slot.left-x)/sx-rdss(node+0xd0)*rdss(node+0xf0);
+    position[1]=(slot.top-y)/sy-rdss(node+0xd4)*rdss(node+0xf4);
     cpu->rdx=(uintptr_t)position;original(cpu);if(cpu->rdx==(uintptr_t)position)cpu->rdx=input;
     return 1;
 }

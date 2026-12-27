@@ -13,7 +13,7 @@ OUT = ROOT / 'build/relay-1128/m2-check'
 
 
 def run(command, log):
-    result = subprocess.run(list(map(str, command)), capture_output=True, text=True, encoding='utf-8')
+    result = subprocess.run(list(map(str, command)), capture_output=True, text=True, encoding='utf-8', timeout=120)
     (OUT / log).write_text(result.stdout + result.stderr, encoding='utf-8')
     if result.returncode:
         raise RuntimeError(result.stdout + result.stderr)
@@ -30,8 +30,9 @@ def main():
     fixture = (ROOT / 'tests/TouchControlsCheck.java').read_text(encoding='utf-8')
     methods = ''.join(extract(source, signature) for signature in (
         'void presented()', 'private void showSpeedHint()', 'private void speedHintKnown()',
-        'private void smoothZoom(', 'private void mapHint()', 'private void camera(',
-        'private void zoomWheel(', 'private void releasePointer()', 'private void click(',
+        'private float centerX()', 'private float centerY()', 'private void parkPointer()',
+        'private void smoothZoom(', 'private void mapHint()', 'private void camera(', 'private void zoomWheel(',
+        'private void releasePointer()', 'private void click(int button)', 'private void click(int button,boolean freeze)',
         'void pulse(', 'void cancel()', 'private void timeStart(', 'private void timeMove(',
         'private void timeEnd()', 'private final class Gesture'))
     methods = methods.replace('android.os.SystemClock.uptimeMillis()', 'TouchControls.now').replace('android.widget.Toast', 'Toast').replace('android.util.Log', 'Log')
@@ -72,12 +73,27 @@ class HintCheck {
     include = OUT / 'include/sys'
     include.mkdir(parents=True, exist_ok=True)
     (include / 'system_properties.h').write_text('#pragma once\n#define PROP_VALUE_MAX 92\nint __system_property_get(const char*,char*);\n')
-    prefix = ['wsl', '--cd', str(ROOT), '--exec'] if sys.platform == 'win32' else []
-    target = 'build/relay-1128/m2-check/debug-commands-fixture'
-    run([*prefix, 'cc', '-D__ANDROID__', '-std=c11', '-O1',
-         '-Ibuild/relay-1128/m2-check/include', '-Iandroid/host', '-Inative/runtime64',
-         'tests/debug_commands_fixture.c', 'android/host/debug_commands.c', '-pthread', '-lm', '-o', target], 'native-compile.log')
-    print(run([*prefix, './' + target], 'native.log'))
+    target = 'build/relay-1128/m2-check/debug-commands-fixture.exe'
+    if sys.platform == 'win32' and shutil.which('zig'):
+        common = ['zig', 'cc', '-target', 'x86_64-windows-gnu', '-D__ANDROID__', '-UNDEBUG', '-std=c11', '-O1',
+                  '-Ibuild/relay-1128/m2-check/include', '-Ireference/dxvk/include/vulkan/include',
+                  '-Iandroid/host', '-Inative/runtime64']
+        redirect = OUT / 'clock-redirect.h'
+        redirect.write_text('#include <time.h>\nint fixture_clock_gettime(clockid_t, struct timespec *);\n#define clock_gettime fixture_clock_gettime\n', encoding='utf-8')
+        run([*common, '-c', 'tests/debug_commands_fixture.c', '-o', 'build/relay-1128/m2-check/debug-fixture.o'], 'native-fixture-compile.log')
+        run([*common, '-include', redirect, '-c', 'android/host/debug_commands.c',
+             '-o', 'build/relay-1128/m2-check/debug-commands.o'], 'native-production-compile.log')
+        run(['zig', 'cc', '-target', 'x86_64-windows-gnu', 'build/relay-1128/m2-check/debug-fixture.o',
+             'build/relay-1128/m2-check/debug-commands.o', '-pthread', '-lm', '-o', target], 'native-link.log')
+        command = [str(ROOT / target)]
+    else:
+        prefix = ['wsl', '--cd', str(ROOT), '--exec'] if sys.platform == 'win32' else []
+        target = target.removesuffix('.exe')
+        run([*prefix, 'cc', '-D__ANDROID__', '-std=c11', '-O1',
+             '-Ibuild/relay-1128/m2-check/include', '-Iandroid/host', '-Inative/runtime64',
+             'tests/debug_commands_fixture.c', 'android/host/debug_commands.c', '-pthread', '-lm', '-o', target], 'native-compile.log')
+        command = [*prefix, './' + target]
+    print(run(command, 'native.log'))
     print(json.dumps(dict(success=True, flags=24, fixture_catalogue=33, stress_catalogue=615, stress_messages=583, localized_keys=len(words), languages=len(languages), device_actions=False)))
 
 

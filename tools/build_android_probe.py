@@ -134,7 +134,7 @@ def main():
     dex = OUT / "dex"
     classes.mkdir(exist_ok=True)
     dex.mkdir(exist_ok=True)
-    checked([java / "javac.exe", "--release", "8", "-encoding", "UTF-8", "-classpath", platform, "-d", classes, SOURCE / "MainActivity.java", SOURCE / "TouchControls.java", SOURCE / "TextInputDialog.java", SOURCE / "DebugCommands.java", SOURCE / "PortSupport.java", SOURCE / "PortProfile.java"])
+    checked([java / "javac.exe", "--release", "8", "-encoding", "UTF-8", "-classpath", platform, "-d", classes, SOURCE / "MainActivity.java", SOURCE / "TouchControls.java", SOURCE / "TextInputDialog.java", SOURCE / "FrameLimitDialog.java", SOURCE / "DebugCommands.java", SOURCE / "PortSupport.java", SOURCE / "PortProfile.java"])
     checked([java / "java.exe", "-cp", build_tools / "lib/d8.jar", "com.android.tools.r8.D8", "--min-api", "30", "--lib", platform, "--output", dex, *sorted(classes.rglob("*.class"))])
     assets = OUT / "assets"
     (assets / "turnip").mkdir(parents=True, exist_ok=True)

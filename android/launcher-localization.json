@@ -352,6 +352,8 @@
     "This driver has no null descriptors (VK_EXT_robustness2): the renderer binds small empty resources instead. Always on here.": "У этого драйвера нет пустых дескрипторов (VK_EXT_robustness2): рендерер подставляет маленькие пустые ресурсы. Здесь включено всегда.",
     "Turnip: hardware tessellation off": "Turnip: аппаратная тесселяция выключена",
     "Tessellated snow hung the GPU on Adreno with Turnip during development. Always on with Turnip.": "Тесселяция снега приводила к зависанию GPU на Adreno с Turnip. С Turnip включено всегда.",
+    "RADV: hardware tessellation off": "RADV: аппаратная тесселяция выключена",
+    "Tessellated snow has not been tested with RADV on an Xclipse GPU, so it starts switched off. The graphics settings of the game can turn it on.": "Тесселяция снега с RADV на GPU Xclipse не проверялась, поэтому сначала она выключена. Её можно включить в настройках графики игры.",
     "PanVK: linear window buffers": "PanVK: линейные буферы окна",
     "Asks Mesa for linear window buffers (MESA_GRALLOC_LINEAR). Fixes a corrupted picture on the CUBOT KingKong X Pro, where it is on by default.": "Запрашивает у Mesa линейные буферы окна (MESA_GRALLOC_LINEAR). Исправляет испорченную картинку на CUBOT KingKong X Pro, где включено по умолчанию.",
     "Selected quality is missing. Play will offer to prepare it.": "Текстур выбранного качества нет. При нажатии Играть будет предложена подготовка.",
@@ -387,7 +389,8 @@
     "Always use the fast-core pool": "Всегда пул быстрых ядер",
     "The game keeps its main work on the fastest core. Some firmware (HyperOS) keeps moving it away from that core. Auto switches to all fast cores after it sees this; on by default on HyperOS. Restart the game after changing this setting.": "Игра держит основную работу на самом быстром ядре. Некоторые прошивки (HyperOS) постоянно уводят её с этого ядра. «Авто» переходит на все быстрые ядра, когда это замечено; на HyperOS включено по умолчанию. После изменения перезапустите игру.",
     "Keep touch controls with a gamepad": "Оставлять сенсорное управление с геймпадом",
-    "Controller vibration": "Вибрация контроллера"
+    "Controller vibration": "Вибрация контроллера",
+    "RADV stopped": "RADV остановлен"
   },
   "de": {
     "Qualcomm shader interface fix": "Qualcomm-Korrektur für Shader-Schnittstellen",
@@ -675,6 +678,8 @@
     "This driver has no null descriptors (VK_EXT_robustness2): the renderer binds small empty resources instead. Always on here.": "Dieser Treiber hat keine Null-Deskriptoren (VK_EXT_robustness2): Der Renderer bindet stattdessen kleine leere Ressourcen. Hier immer aktiv.",
     "Turnip: hardware tessellation off": "Turnip: Hardware-Tessellation aus",
     "Tessellated snow hung the GPU on Adreno with Turnip during development. Always on with Turnip.": "Tessellierter Schnee ließ die GPU auf Adreno mit Turnip während der Entwicklung hängen. Mit Turnip immer aktiv.",
+    "RADV: hardware tessellation off": "RADV: Hardware-Tessellation aus",
+    "Tessellated snow has not been tested with RADV on an Xclipse GPU, so it starts switched off. The graphics settings of the game can turn it on.": "Tessellierter Schnee wurde mit RADV auf einer Xclipse-GPU nicht getestet und ist daher zunächst aus. In den Grafikeinstellungen des Spiels lässt er sich einschalten.",
     "PanVK: linear window buffers": "PanVK: lineare Fensterpuffer",
     "Asks Mesa for linear window buffers (MESA_GRALLOC_LINEAR). Fixes a corrupted picture on the CUBOT KingKong X Pro, where it is on by default.": "Fordert von Mesa lineare Fensterpuffer an (MESA_GRALLOC_LINEAR). Behebt ein beschädigtes Bild auf dem CUBOT KingKong X Pro, wo es standardmäßig aktiv ist.",
     "Selected quality is missing. Play will offer to prepare it.": "Die gewählte Qualität fehlt. „Spielen“ bietet an, sie vorzubereiten.",
@@ -777,7 +782,8 @@
     "Always use the fast-core pool": "Immer die schnellen Kerne verwenden",
     "The game keeps its main work on the fastest core. Some firmware (HyperOS) keeps moving it away from that core. Auto switches to all fast cores after it sees this; on by default on HyperOS. Restart the game after changing this setting.": "Das Spiel hält seine Hauptarbeit auf dem schnellsten Kern. Manche Firmware (HyperOS) verschiebt es ständig von diesem Kern. Auto wechselt auf alle schnellen Kerne, sobald das erkannt wird; unter HyperOS standardmäßig an. Starten Sie das Spiel nach einer Änderung neu.",
     "Keep touch controls with a gamepad": "Touch-Steuerung mit Gamepad behalten",
-    "Controller vibration": "Controller-Vibration"
+    "Controller vibration": "Controller-Vibration",
+    "RADV stopped": "RADV gestoppt"
   },
   "pl": {
     "Qualcomm shader interface fix": "Poprawka interfejsów shaderów Qualcomm",
@@ -1065,6 +1071,8 @@
     "This driver has no null descriptors (VK_EXT_robustness2): the renderer binds small empty resources instead. Always on here.": "Ten sterownik nie ma pustych deskryptorów (VK_EXT_robustness2): renderer podpina zamiast nich małe puste zasoby. Tutaj zawsze włączone.",
     "Turnip: hardware tessellation off": "Turnip: teselacja sprzętowa wyłączona",
     "Tessellated snow hung the GPU on Adreno with Turnip during development. Always on with Turnip.": "Teselowany śnieg zawieszał GPU na Adreno z Turnipem podczas prac. Z Turnipem zawsze włączone.",
+    "RADV: hardware tessellation off": "RADV: teselacja sprzętowa wyłączona",
+    "Tessellated snow has not been tested with RADV on an Xclipse GPU, so it starts switched off. The graphics settings of the game can turn it on.": "Teselowanego śniegu nie testowano z RADV na GPU Xclipse, dlatego na początku jest wyłączony. Można go włączyć w ustawieniach grafiki gry.",
     "PanVK: linear window buffers": "PanVK: liniowe bufory okna",
     "Asks Mesa for linear window buffers (MESA_GRALLOC_LINEAR). Fixes a corrupted picture on the CUBOT KingKong X Pro, where it is on by default.": "Prosi Mesę o liniowe bufory okna (MESA_GRALLOC_LINEAR). Naprawia uszkodzony obraz na CUBOT KingKong X Pro, gdzie jest domyślnie włączone.",
     "Selected quality is missing. Play will offer to prepare it.": "Brakuje wybranej jakości. Przycisk Graj zaproponuje jej przygotowanie.",
@@ -1167,7 +1175,8 @@
     "Always use the fast-core pool": "Zawsze pula szybkich rdzeni",
     "The game keeps its main work on the fastest core. Some firmware (HyperOS) keeps moving it away from that core. Auto switches to all fast cores after it sees this; on by default on HyperOS. Restart the game after changing this setting.": "Gra trzyma główną pracę na najszybszym rdzeniu. Niektóre systemy (HyperOS) ciągle ją z niego przenoszą. Auto przełącza na wszystkie szybkie rdzenie, gdy to wykryje; w HyperOS domyślnie włączone. Po zmianie uruchom grę ponownie.",
     "Keep touch controls with a gamepad": "Zachowaj sterowanie dotykowe z kontrolerem",
-    "Controller vibration": "Wibracje kontrolera"
+    "Controller vibration": "Wibracje kontrolera",
+    "RADV stopped": "RADV zatrzymany"
   },
   "fr": {
     "Qualcomm shader interface fix": "Correctif Qualcomm des interfaces de shaders",
@@ -1496,6 +1505,8 @@
     "This driver has no null descriptors (VK_EXT_robustness2): the renderer binds small empty resources instead. Always on here.": "Ce pilote n'a pas de descripteurs nuls (VK_EXT_robustness2) : le moteur de rendu lie de petites ressources vides à la place. Toujours actif ici.",
     "Turnip: hardware tessellation off": "Turnip : tessellation matérielle désactivée",
     "Tessellated snow hung the GPU on Adreno with Turnip during development. Always on with Turnip.": "La neige tessellée bloquait le GPU sur Adreno avec Turnip pendant le développement. Toujours actif avec Turnip.",
+    "RADV: hardware tessellation off": "RADV : tessellation matérielle désactivée",
+    "Tessellated snow has not been tested with RADV on an Xclipse GPU, so it starts switched off. The graphics settings of the game can turn it on.": "La neige tessellée n’a pas été testée avec RADV sur un GPU Xclipse ; elle est donc désactivée au départ. Les réglages graphiques du jeu permettent de l’activer.",
     "PanVK: linear window buffers": "PanVK : tampons de fenêtre linéaires",
     "Asks Mesa for linear window buffers (MESA_GRALLOC_LINEAR). Fixes a corrupted picture on the CUBOT KingKong X Pro, where it is on by default.": "Demande à Mesa des tampons de fenêtre linéaires (MESA_GRALLOC_LINEAR). Corrige une image corrompue sur le CUBOT KingKong X Pro, où l'option est activée par défaut.",
     "Selected quality is missing. Play will offer to prepare it.": "La qualité sélectionnée est absente. Jouer proposera de la préparer.",
@@ -1557,7 +1568,8 @@
     "Always use the fast-core pool": "Toujours utiliser les cœurs rapides",
     "The game keeps its main work on the fastest core. Some firmware (HyperOS) keeps moving it away from that core. Auto switches to all fast cores after it sees this; on by default on HyperOS. Restart the game after changing this setting.": "Auto utilise les cœurs rapides si Android déplace le jeu. Activé par défaut sous HyperOS. Redémarrez le jeu après modification.",
     "Keep touch controls with a gamepad": "Garder les commandes tactiles avec une manette",
-    "Controller vibration": "Vibration de la manette"
+    "Controller vibration": "Vibration de la manette",
+    "RADV stopped": "RADV arrêté"
   },
   "es": {
     "Qualcomm shader interface fix": "Corrección de interfaces de sombreadores de Qualcomm",
@@ -1886,6 +1898,8 @@
     "This driver has no null descriptors (VK_EXT_robustness2): the renderer binds small empty resources instead. Always on here.": "Este controlador no tiene descriptores nulos (VK_EXT_robustness2): el renderizador enlaza pequeños recursos vacíos en su lugar. Aquí siempre activo.",
     "Turnip: hardware tessellation off": "Turnip: teselación por hardware desactivada",
     "Tessellated snow hung the GPU on Adreno with Turnip during development. Always on with Turnip.": "La nieve teselada colgaba la GPU en Adreno con Turnip durante el desarrollo. Siempre activo con Turnip.",
+    "RADV: hardware tessellation off": "RADV: teselación por hardware desactivada",
+    "Tessellated snow has not been tested with RADV on an Xclipse GPU, so it starts switched off. The graphics settings of the game can turn it on.": "La nieve teselada no se ha probado con RADV en una GPU Xclipse, por eso empieza desactivada. Se puede activar en los ajustes gráficos del juego.",
     "PanVK: linear window buffers": "PanVK: búferes de ventana lineales",
     "Asks Mesa for linear window buffers (MESA_GRALLOC_LINEAR). Fixes a corrupted picture on the CUBOT KingKong X Pro, where it is on by default.": "Pide a Mesa búferes de ventana lineales (MESA_GRALLOC_LINEAR). Corrige una imagen dañada en el CUBOT KingKong X Pro, donde está activado por defecto.",
     "Selected quality is missing. Play will offer to prepare it.": "Falta la calidad seleccionada. Jugar ofrecerá prepararla.",
@@ -1947,7 +1961,8 @@
     "Always use the fast-core pool": "Usar siempre el grupo de núcleos rápidos",
     "The game keeps its main work on the fastest core. Some firmware (HyperOS) keeps moving it away from that core. Auto switches to all fast cores after it sees this; on by default on HyperOS. Restart the game after changing this setting.": "Auto usa los núcleos rápidos si Android mueve el juego. Activado por defecto en HyperOS. Reinicia el juego tras cambiarlo.",
     "Keep touch controls with a gamepad": "Mantener controles táctiles con mando",
-    "Controller vibration": "Vibración del mando"
+    "Controller vibration": "Vibración del mando",
+    "RADV stopped": "RADV detenido"
   },
   "it": {
     "Qualcomm shader interface fix": "Correzione Qualcomm delle interfacce degli shader",
@@ -2276,6 +2291,8 @@
     "This driver has no null descriptors (VK_EXT_robustness2): the renderer binds small empty resources instead. Always on here.": "Questo driver non ha descrittori nulli (VK_EXT_robustness2): il renderer collega piccole risorse vuote al loro posto. Qui sempre attivo.",
     "Turnip: hardware tessellation off": "Turnip: tassellazione hardware disattivata",
     "Tessellated snow hung the GPU on Adreno with Turnip during development. Always on with Turnip.": "La neve tassellata bloccava la GPU su Adreno con Turnip durante lo sviluppo. Sempre attivo con Turnip.",
+    "RADV: hardware tessellation off": "RADV: tassellazione hardware disattivata",
+    "Tessellated snow has not been tested with RADV on an Xclipse GPU, so it starts switched off. The graphics settings of the game can turn it on.": "La neve tassellata non è stata provata con RADV su una GPU Xclipse, quindi all’inizio è disattivata. Si può attivare nelle impostazioni grafiche del gioco.",
     "PanVK: linear window buffers": "PanVK: buffer finestra lineari",
     "Asks Mesa for linear window buffers (MESA_GRALLOC_LINEAR). Fixes a corrupted picture on the CUBOT KingKong X Pro, where it is on by default.": "Chiede a Mesa buffer finestra lineari (MESA_GRALLOC_LINEAR). Corregge un'immagine corrotta sul CUBOT KingKong X Pro, dove è attivo per impostazione predefinita.",
     "Selected quality is missing. Play will offer to prepare it.": "La qualità selezionata manca. Gioca proporrà di prepararla.",
@@ -2337,7 +2354,8 @@
     "Always use the fast-core pool": "Usa sempre il gruppo di core veloci",
     "The game keeps its main work on the fastest core. Some firmware (HyperOS) keeps moving it away from that core. Auto switches to all fast cores after it sees this; on by default on HyperOS. Restart the game after changing this setting.": "Auto usa i core veloci se Android sposta il gioco. Attivo per impostazione predefinita su HyperOS. Riavvia il gioco dopo la modifica.",
     "Keep touch controls with a gamepad": "Mantieni i comandi touch con il controller",
-    "Controller vibration": "Vibrazione del controller"
+    "Controller vibration": "Vibrazione del controller",
+    "RADV stopped": "RADV interrotto"
   },
   "pt-BR": {
     "Qualcomm shader interface fix": "Correção das interfaces de shaders da Qualcomm",
@@ -2666,6 +2684,8 @@
     "This driver has no null descriptors (VK_EXT_robustness2): the renderer binds small empty resources instead. Always on here.": "Este driver não tem descritores nulos (VK_EXT_robustness2): o renderizador vincula pequenos recursos vazios no lugar. Sempre ativo aqui.",
     "Turnip: hardware tessellation off": "Turnip: tesselação por hardware desativada",
     "Tessellated snow hung the GPU on Adreno with Turnip during development. Always on with Turnip.": "A neve tesselada travava a GPU em Adreno com Turnip durante o desenvolvimento. Sempre ativo com Turnip.",
+    "RADV: hardware tessellation off": "RADV: tesselação por hardware desativada",
+    "Tessellated snow has not been tested with RADV on an Xclipse GPU, so it starts switched off. The graphics settings of the game can turn it on.": "A neve com tesselação não foi testada com RADV em uma GPU Xclipse, por isso começa desativada. Ela pode ser ativada nas configurações gráficas do jogo.",
     "PanVK: linear window buffers": "PanVK: buffers de janela lineares",
     "Asks Mesa for linear window buffers (MESA_GRALLOC_LINEAR). Fixes a corrupted picture on the CUBOT KingKong X Pro, where it is on by default.": "Pede ao Mesa buffers de janela lineares (MESA_GRALLOC_LINEAR). Corrige imagem corrompida no CUBOT KingKong X Pro, onde vem ativado por padrão.",
     "Selected quality is missing. Play will offer to prepare it.": "A qualidade selecionada não existe. Jogar vai oferecer prepará-la.",
@@ -2727,7 +2747,8 @@
     "Always use the fast-core pool": "Sempre usar o grupo de núcleos rápidos",
     "The game keeps its main work on the fastest core. Some firmware (HyperOS) keeps moving it away from that core. Auto switches to all fast cores after it sees this; on by default on HyperOS. Restart the game after changing this setting.": "Auto usa os núcleos rápidos se o Android mover o jogo. Ativado por padrão no HyperOS. Reinicie o jogo após alterar.",
     "Keep touch controls with a gamepad": "Manter controles de toque com controle conectado",
-    "Controller vibration": "Vibração do controle"
+    "Controller vibration": "Vibração do controle",
+    "RADV stopped": "RADV parado"
   },
   "tr": {
     "Qualcomm shader interface fix": "Qualcomm gölgelendirici arayüzü düzeltmesi",
@@ -3056,6 +3077,8 @@
     "This driver has no null descriptors (VK_EXT_robustness2): the renderer binds small empty resources instead. Always on here.": "Bu sürücüde boş tanımlayıcılar (VK_EXT_robustness2) yok: işleyici bunların yerine küçük boş kaynaklar bağlar. Burada her zaman açık.",
     "Turnip: hardware tessellation off": "Turnip: donanım mozaiklemesi kapalı",
     "Tessellated snow hung the GPU on Adreno with Turnip during development. Always on with Turnip.": "Mozaiklenmiş kar, geliştirme sırasında Turnip ile Adreno'da GPU'yu kilitliyordu. Turnip ile her zaman açık.",
+    "RADV: hardware tessellation off": "RADV: donanım mozaiklemesi kapalı",
+    "Tessellated snow has not been tested with RADV on an Xclipse GPU, so it starts switched off. The graphics settings of the game can turn it on.": "Mozaiklemeli kar, Xclipse GPU üzerinde RADV ile test edilmedi, bu yüzden başlangıçta kapalıdır. Oyunun grafik ayarlarından açılabilir.",
     "PanVK: linear window buffers": "PanVK: doğrusal pencere arabellekleri",
     "Asks Mesa for linear window buffers (MESA_GRALLOC_LINEAR). Fixes a corrupted picture on the CUBOT KingKong X Pro, where it is on by default.": "Mesa'dan doğrusal pencere arabellekleri ister (MESA_GRALLOC_LINEAR). Varsayılan olarak açık olduğu CUBOT KingKong X Pro'da bozuk görüntüyü düzeltir.",
     "Selected quality is missing. Play will offer to prepare it.": "Seçilen kalite yok. Oyna düğmesi onu hazırlamayı önerecek.",
@@ -3117,7 +3140,8 @@
     "Always use the fast-core pool": "Her zaman hızlı çekirdek havuzunu kullan",
     "The game keeps its main work on the fastest core. Some firmware (HyperOS) keeps moving it away from that core. Auto switches to all fast cores after it sees this; on by default on HyperOS. Restart the game after changing this setting.": "Android oyunu taşırsa otomatik mod hızlı çekirdekleri kullanır. HyperOS üzerinde varsayılan olarak açıktır. Değişiklikten sonra oyunu yeniden başlatın.",
     "Keep touch controls with a gamepad": "Oyun kumandasıyla dokunmatik kontrolleri koru",
-    "Controller vibration": "Oyun kumandası titreşimi"
+    "Controller vibration": "Oyun kumandası titreşimi",
+    "RADV stopped": "RADV durduruldu"
   },
   "ja": {
     "Qualcomm shader interface fix": "Qualcomm のシェーダーインターフェース修正",
@@ -3446,6 +3470,8 @@
     "This driver has no null descriptors (VK_EXT_robustness2): the renderer binds small empty resources instead. Always on here.": "このドライバーには null ディスクリプタ (VK_EXT_robustness2) がありません。レンダラーが代わりに小さな空のリソースをバインドします。ここでは常に有効です。",
     "Turnip: hardware tessellation off": "Turnip: ハードウェアテッセレーションをオフ",
     "Tessellated snow hung the GPU on Adreno with Turnip during development. Always on with Turnip.": "開発中、テッセレーションされた雪が Turnip 使用時の Adreno で GPU をハングさせました。Turnip では常に有効です。",
+    "RADV: hardware tessellation off": "RADV: ハードウェアテッセレーションをオフ",
+    "Tessellated snow has not been tested with RADV on an Xclipse GPU, so it starts switched off. The graphics settings of the game can turn it on.": "Xclipse GPU 上の RADV では雪のテッセレーションが未検証のため、最初はオフです。ゲームのグラフィック設定でオンにできます。",
     "PanVK: linear window buffers": "PanVK: リニアなウィンドウバッファ",
     "Asks Mesa for linear window buffers (MESA_GRALLOC_LINEAR). Fixes a corrupted picture on the CUBOT KingKong X Pro, where it is on by default.": "Mesa にリニアなウィンドウバッファを要求します (MESA_GRALLOC_LINEAR)。CUBOT KingKong X Pro での画面の乱れを修正します。同機種では既定でオンです。",
     "Selected quality is missing. Play will offer to prepare it.": "選択した品質がありません。「プレイ」で準備を提案します。",
@@ -3507,7 +3533,8 @@
     "Always use the fast-core pool": "常に高速コアプールを使用",
     "The game keeps its main work on the fastest core. Some firmware (HyperOS) keeps moving it away from that core. Auto switches to all fast cores after it sees this; on by default on HyperOS. Restart the game after changing this setting.": "Androidがゲームを移動すると自動で高速コアに切り替えます。HyperOSでは既定で有効です。変更後はゲームを再起動してください。",
     "Keep touch controls with a gamepad": "ゲームパッド使用時もタッチ操作を表示",
-    "Controller vibration": "ゲームパッドの振動"
+    "Controller vibration": "ゲームパッドの振動",
+    "RADV stopped": "RADV が停止しました"
   },
   "ko": {
     "Qualcomm shader interface fix": "Qualcomm 셰이더 인터페이스 수정",
@@ -3836,6 +3863,8 @@
     "This driver has no null descriptors (VK_EXT_robustness2): the renderer binds small empty resources instead. Always on here.": "이 드라이버에는 null 디스크립터(VK_EXT_robustness2)가 없어 렌더러가 대신 작은 빈 리소스를 바인딩합니다. 여기서는 항상 켜져 있습니다.",
     "Turnip: hardware tessellation off": "Turnip: 하드웨어 테셀레이션 끔",
     "Tessellated snow hung the GPU on Adreno with Turnip during development. Always on with Turnip.": "개발 중 테셀레이션된 눈이 Turnip을 쓰는 Adreno에서 GPU를 멈추게 했습니다. Turnip에서는 항상 켜져 있습니다.",
+    "RADV: hardware tessellation off": "RADV: 하드웨어 테셀레이션 끔",
+    "Tessellated snow has not been tested with RADV on an Xclipse GPU, so it starts switched off. The graphics settings of the game can turn it on.": "Xclipse GPU의 RADV에서는 눈 테셀레이션을 시험하지 않아 처음에는 꺼져 있습니다. 게임의 그래픽 설정에서 켤 수 있습니다.",
     "PanVK: linear window buffers": "PanVK: 선형 창 버퍼",
     "Asks Mesa for linear window buffers (MESA_GRALLOC_LINEAR). Fixes a corrupted picture on the CUBOT KingKong X Pro, where it is on by default.": "Mesa에 선형 창 버퍼를 요청합니다(MESA_GRALLOC_LINEAR). CUBOT KingKong X Pro에서 깨진 화면을 고치며, 이 기기에서는 기본으로 켜져 있습니다.",
     "Selected quality is missing. Play will offer to prepare it.": "선택한 품질이 없습니다. 플레이를 누르면 준비를 제안합니다.",
@@ -3897,7 +3926,8 @@
     "Always use the fast-core pool": "항상 고속 코어 풀 사용",
     "The game keeps its main work on the fastest core. Some firmware (HyperOS) keeps moving it away from that core. Auto switches to all fast cores after it sees this; on by default on HyperOS. Restart the game after changing this setting.": "Android가 게임을 이동하면 자동으로 고속 코어를 사용합니다. HyperOS에서 기본으로 켜집니다. 변경 후 게임을 다시 시작하세요.",
     "Keep touch controls with a gamepad": "게임패드 사용 시 터치 조작 유지",
-    "Controller vibration": "게임패드 진동"
+    "Controller vibration": "게임패드 진동",
+    "RADV stopped": "RADV가 중지되었습니다"
   },
   "zh-CN": {
     "Qualcomm shader interface fix": "Qualcomm 着色器接口修复",
@@ -4226,6 +4256,8 @@
     "This driver has no null descriptors (VK_EXT_robustness2): the renderer binds small empty resources instead. Always on here.": "此驱动没有空描述符（VK_EXT_robustness2）：渲染器改为绑定小的空资源。在此设备上始终开启。",
     "Turnip: hardware tessellation off": "Turnip：关闭硬件曲面细分",
     "Tessellated snow hung the GPU on Adreno with Turnip during development. Always on with Turnip.": "开发期间，曲面细分的雪地会让使用 Turnip 的 Adreno GPU 挂起。使用 Turnip 时始终开启。",
+    "RADV: hardware tessellation off": "RADV：关闭硬件曲面细分",
+    "Tessellated snow has not been tested with RADV on an Xclipse GPU, so it starts switched off. The graphics settings of the game can turn it on.": "尚未在 Xclipse GPU 上使用 RADV 测试过雪地曲面细分，因此默认关闭。可在游戏的图形设置中开启。",
     "PanVK: linear window buffers": "PanVK：线性窗口缓冲区",
     "Asks Mesa for linear window buffers (MESA_GRALLOC_LINEAR). Fixes a corrupted picture on the CUBOT KingKong X Pro, where it is on by default.": "向 Mesa 请求线性窗口缓冲区（MESA_GRALLOC_LINEAR）。修复 CUBOT KingKong X Pro 上的画面损坏，该机型默认开启。",
     "Selected quality is missing. Play will offer to prepare it.": "缺少所选画质。点击“开始游戏”时会提示准备。",
@@ -4287,7 +4319,8 @@
     "Always use the fast-core pool": "始终使用快速核心池",
     "The game keeps its main work on the fastest core. Some firmware (HyperOS) keeps moving it away from that core. Auto switches to all fast cores after it sees this; on by default on HyperOS. Restart the game after changing this setting.": "Android迁移游戏时，自动模式会切换至快速核心。HyperOS默认启用。更改后请重启游戏。",
     "Keep touch controls with a gamepad": "使用手柄时保留触控",
-    "Controller vibration": "手柄振动"
+    "Controller vibration": "手柄振动",
+    "RADV stopped": "RADV 已停止"
   },
   "fa": {
     "Qualcomm shader interface fix": "اصلاح رابط سایه‌زن‌های Qualcomm",
@@ -4616,6 +4649,8 @@
     "This driver has no null descriptors (VK_EXT_robustness2): the renderer binds small empty resources instead. Always on here.": "این درایور توصیفگر تهی (VK_EXT_robustness2) ندارد: رندرکننده به‌جای آن منابع کوچک خالی را متصل می‌کند. اینجا همیشه روشن است.",
     "Turnip: hardware tessellation off": "Turnip: تسلیشن سخت‌افزاری خاموش",
     "Tessellated snow hung the GPU on Adreno with Turnip during development. Always on with Turnip.": "برف تسلیشن‌شده هنگام توسعه، GPU را روی Adreno با Turnip قفل می‌کرد. با Turnip همیشه روشن است.",
+    "RADV: hardware tessellation off": "RADV: تسلیشن سخت‌افزاری خاموش",
+    "Tessellated snow has not been tested with RADV on an Xclipse GPU, so it starts switched off. The graphics settings of the game can turn it on.": "تسلیشن برف با RADV روی پردازنده گرافیکی Xclipse آزمایش نشده است، بنابراین در ابتدا خاموش است. می‌توانید آن را در تنظیمات گرافیک بازی روشن کنید.",
     "PanVK: linear window buffers": "PanVK: بافرهای خطی پنجره",
     "Asks Mesa for linear window buffers (MESA_GRALLOC_LINEAR). Fixes a corrupted picture on the CUBOT KingKong X Pro, where it is on by default.": "از Mesa بافرهای خطی پنجره می‌خواهد (MESA_GRALLOC_LINEAR). تصویر خراب را در CUBOT KingKong X Pro درست می‌کند که در آن به‌طور پیش‌فرض روشن است.",
     "Selected quality is missing. Play will offer to prepare it.": "کیفیت انتخاب‌شده موجود نیست. دکمهٔ بازی آماده‌سازی آن را پیشنهاد می‌کند.",
@@ -4677,7 +4712,8 @@
     "Always use the fast-core pool": "همیشه استفاده از مجموعه هسته‌های سریع",
     "The game keeps its main work on the fastest core. Some firmware (HyperOS) keeps moving it away from that core. Auto switches to all fast cores after it sees this; on by default on HyperOS. Restart the game after changing this setting.": "اگر اندروید بازی را جابه‌جا کند، حالت خودکار از هسته‌های سریع استفاده می‌کند. در HyperOS پیش‌فرض روشن است. پس از تغییر، بازی را دوباره اجرا کنید.",
     "Keep touch controls with a gamepad": "حفظ کنترل لمسی با دسته بازی",
-    "Controller vibration": "لرزش دسته بازی"
+    "Controller vibration": "لرزش دسته بازی",
+    "RADV stopped": "RADV متوقف شد"
   },
   "cs": {
     "Qualcomm shader interface fix": "Oprava rozhraní shaderů pro Qualcomm",
@@ -5006,6 +5042,8 @@
     "This driver has no null descriptors (VK_EXT_robustness2): the renderer binds small empty resources instead. Always on here.": "Tento ovladač nemá nulové deskriptory (VK_EXT_robustness2): renderer místo nich připojuje malé prázdné prostředky. Zde vždy zapnuto.",
     "Turnip: hardware tessellation off": "Turnip: hardwarová teselace vypnuta",
     "Tessellated snow hung the GPU on Adreno with Turnip during development. Always on with Turnip.": "Teselovaný sníh při vývoji zasekával GPU na Adrenu s Turnipem. S Turnipem vždy zapnuto.",
+    "RADV: hardware tessellation off": "RADV: hardwarová teselace vypnuta",
+    "Tessellated snow has not been tested with RADV on an Xclipse GPU, so it starts switched off. The graphics settings of the game can turn it on.": "Teselovaný sníh nebyl s RADV na GPU Xclipse vyzkoušen, proto je zpočátku vypnutý. Zapnout ho lze v nastavení grafiky hry.",
     "PanVK: linear window buffers": "PanVK: lineární buffery okna",
     "Asks Mesa for linear window buffers (MESA_GRALLOC_LINEAR). Fixes a corrupted picture on the CUBOT KingKong X Pro, where it is on by default.": "Žádá Mesu o lineární buffery okna (MESA_GRALLOC_LINEAR). Opravuje poškozený obraz na CUBOT KingKong X Pro, kde je ve výchozím stavu zapnuto.",
     "Selected quality is missing. Play will offer to prepare it.": "Vybraná kvalita chybí. Tlačítko Hrát nabídne její přípravu.",
@@ -5067,7 +5105,8 @@
     "Always use the fast-core pool": "Vždy používat skupinu rychlých jader",
     "The game keeps its main work on the fastest core. Some firmware (HyperOS) keeps moving it away from that core. Auto switches to all fast cores after it sees this; on by default on HyperOS. Restart the game after changing this setting.": "Automatický režim použije rychlá jádra, pokud Android přesune hru. V HyperOS je zapnutý ve výchozím stavu. Po změně restartujte hru.",
     "Keep touch controls with a gamepad": "Ponechat dotykové ovládání s gamepadem",
-    "Controller vibration": "Vibrace gamepadu"
+    "Controller vibration": "Vibrace gamepadu",
+    "RADV stopped": "RADV zastaveno"
   },
   "hu": {
     "Qualcomm shader interface fix": "Qualcomm shaderinterfész-javítás",
@@ -5396,6 +5435,8 @@
     "This driver has no null descriptors (VK_EXT_robustness2): the renderer binds small empty resources instead. Always on here.": "Ebben az illesztőprogramban nincsenek null leírók (VK_EXT_robustness2): a megjelenítő kis üres erőforrásokat köt be helyettük. Itt mindig be van kapcsolva.",
     "Turnip: hardware tessellation off": "Turnip: hardveres tesszelláció kikapcsolva",
     "Tessellated snow hung the GPU on Adreno with Turnip during development. Always on with Turnip.": "A tesszellált hó fejlesztés közben lefagyasztotta a GPU-t Adrenón Turnippel. Turnippel mindig be van kapcsolva.",
+    "RADV: hardware tessellation off": "RADV: hardveres tesszelláció kikapcsolva",
+    "Tessellated snow has not been tested with RADV on an Xclipse GPU, so it starts switched off. The graphics settings of the game can turn it on.": "A tesszellált havat RADV-vel Xclipse GPU-n nem tesztelték, ezért kezdetben ki van kapcsolva. A játék grafikai beállításaiban bekapcsolható.",
     "PanVK: linear window buffers": "PanVK: lineáris ablakpufferek",
     "Asks Mesa for linear window buffers (MESA_GRALLOC_LINEAR). Fixes a corrupted picture on the CUBOT KingKong X Pro, where it is on by default.": "Lineáris ablakpuffereket kér a Mesától (MESA_GRALLOC_LINEAR). Javítja a sérült képet a CUBOT KingKong X Prón, ahol alapértelmezés szerint be van kapcsolva.",
     "Selected quality is missing. Play will offer to prepare it.": "A kiválasztott minőség hiányzik. A Játék gomb felajánlja az elkészítését.",
@@ -5457,6 +5498,7 @@
     "Always use the fast-core pool": "Mindig a gyors magok csoportját használja",
     "The game keeps its main work on the fastest core. Some firmware (HyperOS) keeps moving it away from that core. Auto switches to all fast cores after it sees this; on by default on HyperOS. Restart the game after changing this setting.": "Az automatikus mód gyors magokra vált, ha az Android áthelyezi a játékot. HyperOS alatt alapból bekapcsolva. Módosítás után indítsa újra a játékot.",
     "Keep touch controls with a gamepad": "Érintéses vezérlés megtartása játékvezérlővel",
-    "Controller vibration": "Játékvezérlő rezgése"
+    "Controller vibration": "Játékvezérlő rezgése",
+    "RADV stopped": "A RADV leállt"
   }
 }

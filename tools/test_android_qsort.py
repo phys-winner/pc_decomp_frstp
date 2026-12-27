@@ -2,6 +2,7 @@
 import hashlib
 import json
 from pathlib import Path
+import shutil
 import subprocess
 from leaf_probe import ROOT, windows_toolchain
 
@@ -53,9 +54,14 @@ def main():
     includes = [include, ROOT / 'native/runtime64', ROOT / 'android/host',
                 ROOT / 'generated/frostpunk-x64', ROOT / 'generated/win64']
     exe = output / 'qsort-host-fixture.exe'
-    run([binaries / 'cl.exe', '/nologo', '/O2', '/Gy', '/fp:strict', '/std:c11', '/W4',
-         *['/I' + str(path) for path in includes], fixture, utility,
-         '/Fo' + str(output) + '/', '/Fe' + str(exe)])
+    if shutil.which('zig'):
+        run([shutil.which('zig'), 'cc', '-target', 'x86_64-windows-gnu', '-O2', '-std=c11',
+             '-ffp-contract=off', '-fno-strict-aliasing', '-fwrapv', '-UNDEBUG',
+             *['-I' + str(path) for path in includes], fixture, utility, '-o', exe])
+    else:
+        run([binaries / 'cl.exe', '/nologo', '/O2', '/Gy', '/fp:strict', '/std:c11', '/W4',
+             *['/I' + str(path) for path in includes], fixture, utility,
+             '/Fo' + str(output) + '/', '/Fe' + str(exe)])
     dataset = output / 'native-oracle.bin'
     oracle = json.loads(run([exe, '--oracle', dataset]))
     host = json.loads(run([exe, dataset]))

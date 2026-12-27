@@ -40,12 +40,12 @@ static void phone_hud_visibility(CPU *cpu,uint64_t screen){
 
 typedef struct {uint64_t node;uint32_t id;float minimum;} phone_table_saved;
 static phone_table_saved phone_tables[128];
-static unsigned phone_table_count;
+UI_TABLE(phone_table_table,"tables",phone_tables,NULL);
 
 static void phone_table_rows(CPU *cpu,uint64_t table){
-    uint32_t id=rd32(table+0x1e4);unsigned i=0;
-    for(;i<phone_table_count;++i)if(phone_tables[i].node==table&&phone_tables[i].id==id)break;
-    if(i==phone_table_count){if(i==128)return;phone_tables[phone_table_count++]=(phone_table_saved){table,id,rdss(table+0x460)};}
+    uint32_t id=rd32(table+0x1e4);int i=ui_table_find(&phone_table_table,table,id);
+    if(i<0)i=ui_table_add(&phone_table_table,table,id,&(phone_table_saved){table,id,rdss(table+0x460)});
+    if(i<0)return;
     float minimum=applied_scale>100?fmaxf(26,phone_tables[i].minimum):phone_tables[i].minimum;
     minimum=phone_b_table_source(cpu,table,minimum);
     unsigned changed=fabsf(rdss(table+0x460)-minimum)>.01f;wrss(table+0x460,minimum);
@@ -62,17 +62,14 @@ static void phone_table_rows(CPU *cpu,uint64_t table){
 
 typedef struct {uint64_t node;uint32_t id;float size,fitted;} phone_font_saved;
 static phone_font_saved phone_fonts[4096];
-static ui_index_slot phone_font_index[8192];
-static unsigned phone_font_count;
+UI_TABLE(phone_font_table,"fonts",phone_fonts,NULL);
 /* vtable 141DED7D8 = UITextBox (wrapping box), 141DAD740 = UIText; both share the text base
  * (140FB3830): font size +0x3A0, Begin/EndUpdate 140FB3C50/140FB4090. */
 static void phone_text_size_class(CPU *cpu,uint64_t node,float minimum,uint64_t vtable){
     if(rd64(node)==vtable&&!rd8(node+0x40e)){
-        uint32_t id=rd32(node+0x1e4);int i=ui_index_find(phone_font_index,8191u,node,id);
+        uint32_t id=rd32(node+0x1e4);int i=ui_table_find(&phone_font_table,node,id);
         float size=rdss(node+0x3a0);
-        if(i<0&&size>0&&size<minimum&&phone_font_count<4096){
-            i=(int)phone_font_count++;phone_fonts[i]=(phone_font_saved){node,id,size,0};ui_index_add(phone_font_index,8191u,node,id,i);
-        }
+        if(i<0&&size>0&&size<minimum)i=ui_table_add(&phone_font_table,node,id,&(phone_font_saved){node,id,size,0});
         if(i>=0){
             float target=applied_scale>100?(phone_fonts[i].fitted>0?phone_fonts[i].fitted:fmaxf(minimum,phone_fonts[i].size)):phone_fonts[i].size;
             if(fabsf(size-target)>.01f){
@@ -141,7 +138,7 @@ static void phone_economy_switches(CPU *cpu,uint64_t node,const char *name){
 static void phone_text_fit(CPU *cpu,uint64_t node,float minimum){
     phone_text_size(cpu,node,minimum);
     if(applied_scale<=100||rd64(node)!=GVA(0x141DED7D8)||rd8(node+0x40e)||rd8(node+0x384))return;
-    uint32_t id=rd32(node+0x1e4);int i=ui_index_find(phone_font_index,8191u,node,id);if(i<0)return;
+    uint32_t id=rd32(node+0x1e4);int i=ui_table_find(&phone_font_table,node,id);if(i<0)return;
     float size=rdss(node+0x3a0),ink=rdss(node+0x4d0),box=rdss(node+0x100),original=phone_fonts[i].size;
     if(!isfinite(ink)||!isfinite(box)||ink<=0||box<=0||ink<=box*1.02f||size<=original)return;
     float target=fmaxf(original,floorf(size*box/ink*4)/4);
@@ -202,9 +199,9 @@ static void phone_economy_text(CPU *cpu,uint64_t node,unsigned depth,unsigned *b
     for(uint64_t child=rd64(node+0x220);child&&count++<512;child=rd64(child+0x240))phone_economy_text(cpu,child,depth+1,budget);
 }
 
-typedef struct {uint64_t node,children;uint32_t id;unsigned char shrink,exclude_hidden;float height;} phone_flow_saved;
+typedef struct {uint64_t node,children;uint32_t id;unsigned char shrink,exclude_hidden;float height;unsigned enlarged;} phone_flow_saved;
 static phone_flow_saved phone_flows[256];
-static unsigned phone_flow_count;
+UI_TABLE(phone_flow_table,"tabs",phone_flows,NULL);
 static unsigned phone_citizen_table(uint64_t node){
     uint64_t table=law_photo_child(node,"TABLE");
     return table&&rd64(table)==GVA(0x141DE15E0);
@@ -216,9 +213,9 @@ static void phone_tab_flow(CPU *cpu,uint64_t node,const char *name){
     // ENTITY_LIST_TABLE is a scroll view: shrinking its viewport to the scrolled table feeds the scroll
     // range back into the viewport and runs both off to -2500 (empty steam/visitor/depot lists).
     if(!tab&&!content&&!(phone_citizen_table(node)&&rd64(node)!=GVA(0x1420C25C8)))return;
-    unsigned i=0;uint32_t id=rd32(node+0x1e4);
-    for(;i<phone_flow_count;++i)if(phone_flows[i].node==node&&phone_flows[i].id==id)break;
-    if(i==phone_flow_count){if(i==256)return;phone_flows[phone_flow_count++]=(phone_flow_saved){.node=node,.id=id,.shrink=rd8(node+0x2a9),.exclude_hidden=rd8(node+0x2aa),.height=rdss(node+0x104)};}
+    uint32_t id=rd32(node+0x1e4);int i=ui_table_find(&phone_flow_table,node,id);
+    if(i<0)i=ui_table_add(&phone_flow_table,node,id,&(phone_flow_saved){.node=node,.id=id,.shrink=rd8(node+0x2a9),.exclude_hidden=rd8(node+0x2aa),.height=rdss(node+0x104)});
+    if(i<0)return;
     unsigned shrink=applied_scale>100?1:phone_flows[i].shrink;
     unsigned exclude=applied_scale>100?1:phone_flows[i].exclude_hidden;
     uint64_t children=UINT64_C(14695981039346656037);unsigned count=0;
@@ -228,7 +225,9 @@ static void phone_tab_flow(CPU *cpu,uint64_t node,const char *name){
         for(unsigned n=0;n<5;++n)children=(children^rd32(child+offsets[n]))*UINT64_C(1099511628211);
     }
     // Actual child sizes do not invalidate the native parent's cached measure.
-    unsigned changed=applied_scale>100&&phone_flows[i].children!=children;
+    // Nor do they at 100% after an enlarged scale, where the table gets its height back one pass after the panel is laid out.
+    if(applied_scale>100)phone_flows[i].enlarged=1;
+    unsigned changed=phone_flows[i].enlarged&&phone_flows[i].children!=children;
     phone_flows[i].children=children;
     if(rd8(node+0x2a9)!=shrink||rd8(node+0x2aa)!=exclude){
         wr8(node+0x2a9,shrink);wr8(node+0x2aa,exclude);

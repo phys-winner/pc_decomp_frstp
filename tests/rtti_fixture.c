@@ -29,6 +29,8 @@ uint32_t win64_get_error(void){return last_error;}
 void win64_set_error(uint32_t value){last_error=value;}
 void win64_stdio_set_errno(int value){guest_errno=(uint32_t)value;}
 uint64_t win64_alloc(size_t bytes,int zero){(void)bytes;(void)zero;check(0,"dynamic cast must not allocate");return 0;}
+void win64_free(uint64_t address){(void)address;check(0,"dynamic cast must not free");}
+const char *win64_string_a(uint64_t address){(void)address;check(0,"dynamic cast must not decode a guest string");return NULL;}
 void *win64_pointer(uint64_t address,size_t bytes,int writing){
     for(unsigned i=0;i<range_count;++i){region*r=&ranges[i];if(address>=r->address&&address-r->address<=r->bytes&&bytes<=r->bytes-(address-r->address)&&(!writing||r->write))return(void*)(uintptr_t)address;}
     fprintf(stderr,"STOP Win64 RTTI fixture checked span address=%llx bytes=%zu\n",(unsigned long long)address,bytes);_Exit(73);

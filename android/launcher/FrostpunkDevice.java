@@ -83,6 +83,11 @@ final class FrostpunkDevice {
         String driver = mode.driverKey();
         String status = report.getOrDefault(driver + ".status", "");
         if (!status.equals("ok") && !status.equals("missing")) return shared;
+        // The check runs the game's own start gate on the system driver (android/gpu/start_gate.h): what it refuses is not offered.
+        String gate = "stock".equals(driver) ? report.get("stock.startGate") : null;
+        if (gate != null && !gate.equals("ok"))
+            return new Renderers.Status(mode, false, false, gate.equals("features")
+                ? text(context, gate, report.getOrDefault("stock.startMissing", "Vulkan 1.3").replace(",", ", ")) : text(context, gate));
         String problem = profileProblem(report, mode);
         if (problem != null) return new Renderers.Status(mode, false, false, text(context, problem));
         if (nativeMode(mode)) {
@@ -94,6 +99,9 @@ final class FrostpunkDevice {
                 missing.add("nativeCompat");
             if (!missing.isEmpty())
                 return new Renderers.Status(mode, false, false, text(context, "features", String.join(", ", missing)));
+            // The experimental 1.1 profile: only by the player's own choice, never by default.
+            if (compat && Renderers.apiVersion(report.getOrDefault(driver + ".api", "")) < Renderers.apiVersion("1.3"))
+                return new Renderers.Status(mode, true, false, text(context, "vulkan_1_1"));
         }
         return shared;
     }
@@ -110,6 +118,8 @@ final class FrostpunkDevice {
             if (id != null && (!"18".equals(id) || vendor != QUALCOMM)) return "driver_turnip";
         } else if ("panvk".equals(driver)) {
             if (vendor != ARM || !"20".equals(id)) return "driver_panvk";
+        } else if (FrostpunkRadv.KIND.equals(driver)) {
+            if (!FrostpunkRadv.identity(report)) return "driver_radv";
         } else if (!nativeMode(mode) && !(vendor == ARM && "9".equals(id)) && !(vendor == IMAGINATION && "7".equals(id))) {
             return "driver";
         }
@@ -180,6 +190,12 @@ final class FrostpunkDevice {
                 tr(context, "Turnip: hardware tessellation off", "Turnip: аппаратная тесселяция выключена"),
                 tr(context, "Tessellated snow hung the GPU on Adreno with Turnip during development. Always on with Turnip.",
                     "Тесселяция снега приводила к зависанию GPU на Adreno с Turnip. С Turnip включено всегда."),
+                false, true));
+        if (FrostpunkRadv.KIND.equals(driver))
+            list.add(new Workaround("radv_tessellation",
+                tr(context, "RADV: hardware tessellation off", "RADV: аппаратная тесселяция выключена"),
+                tr(context, "Tessellated snow has not been tested with RADV on an Xclipse GPU, so it starts switched off. The graphics settings of the game can turn it on.",
+                    "Тесселяция снега с RADV на GPU Xclipse не проверялась, поэтому сначала она выключена. Её можно включить в настройках графики игры."),
                 false, true));
         if ("panvk".equals(driver))
             list.add(new Workaround("mesa_gralloc_linear",

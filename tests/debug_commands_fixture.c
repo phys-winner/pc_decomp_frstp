@@ -15,7 +15,11 @@ static unsigned char cheat_system[0x80],message[0x40];
 static unsigned char localization[0x100];
 static uint16_t title_ru[]={0x41c,0x435,0x43d,0x44e,0x20,0xd83d,0xde00,0};
 static uint64_t resolved;
+#ifdef _WIN32
+int fixture_clock_gettime(clockid_t clock,struct timespec *t){(void)clock;t->tv_sec=now/1000;t->tv_nsec=(now%1000)*1000000;return 0;}
+#else
 int clock_gettime(clockid_t clock,struct timespec *t){(void)clock;t->tv_sec=now/1000;t->tv_nsec=(now%1000)*1000000;return 0;}
+#endif
 int __system_property_get(const char *key,char *out){
     const char *value=!strcmp(key,"debug.fp.devcmd")?command_property:!strcmp(key,"debug.fp.devcmd_list")?list_property:"";
     strcpy(out,value);return (int)strlen(value);

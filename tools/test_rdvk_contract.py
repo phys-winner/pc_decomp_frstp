@@ -28,6 +28,7 @@ PRELUDE = r'''
 #include <string>
 #include <vector>
 #include "vk.h"
+#include "compat_needs.h"
 namespace rdvk {
 Vk vk;
 static uint32_t loader_version, physical_version, requested;
@@ -49,6 +50,9 @@ static bool burst_armed, burst_trace_requested, burst_debug_utils;
 static void burst_messenger_create(VkInstance) {}
 static void burst_messenger_destroy(VkInstance) {}
 static void burst_trace_poll() {}
+struct FpNativeScope { explicit FpNativeScope(const char*) {} };
+static char renderer_start_context[2048];
+static void renderer_context_startup() {}
 static bool hidden_extension(const std::string&, const char*);
 static bool extension(const char* name) {
     return std::find(advertised.begin(),advertised.end(),name)!=advertised.end() && !hidden_extension(hide_ext,name);
@@ -279,9 +283,12 @@ int main(int argc,char** argv) {
     gpu.caps.compat=true;fsr_mode=0;assert(upscaler_mode()==0&&messages==1);
     fsr_mode=1;assert(upscaler_mode()==1&&messages==2);assert(upscaler_mode()==1&&messages==2);
     fsr_mode=2;assert(upscaler_mode()==1&&messages==2);
+    fsr_mode=3;assert(upscaler_mode()==1&&messages==2);
     gpu.caps.compat=false;fsr_mode=0;assert(upscaler_mode()==0);
     fsr_mode=1;assert(upscaler_mode()==1);
-    puts("PASS memory opt-in, mutable image lists, sampler and FSR fallbacks/log-once");
+    fsr_mode=3;assert(upscaler_mode()==3&&messages==2);
+    fsr_mode=4;assert(upscaler_mode()==0);
+    puts("PASS memory opt-in, mutable image lists, sampler and FSR/SGSR fallbacks/log-once");
 }
 '''
 

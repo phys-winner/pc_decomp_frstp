@@ -7,31 +7,33 @@ typedef struct {
     float padding[4],requested[4],header_x,header_y;unsigned char wrap,shrink,mobile;
 } mobile_selection_flow;
 static mobile_selection_flow selection_flows[512];
-static unsigned selection_flow_count;
+UI_LIST(selection_flow_table,"flows",selection_flows);
 typedef struct {
     uint64_t node,parent;uint32_t id,parent_id,anchors,dock;float width;
 } mobile_selection_child;
 static mobile_selection_child selection_flow_children[2048];
-static unsigned selection_flow_child_count;
+UI_LIST(selection_child_table,"children",selection_flow_children);
 static mobile_selection_child *selection_flow_child_base(uint64_t node,uint64_t parent){
     uint32_t id=rd32(node+0x1e4),parent_id=rd32(parent+0x1e4);
-    for(unsigned i=0;i<selection_flow_child_count;++i)
-        if(selection_flow_children[i].node==node&&selection_flow_children[i].id==id&&selection_flow_children[i].parent==parent&&selection_flow_children[i].parent_id==parent_id)return &selection_flow_children[i];
-    if(selection_flow_child_count==2048){static unsigned once;if(!once++)fprintf(stderr,"FP_UI_REGISTRY_FULL selection_children=2048\n");return NULL;}
-    mobile_selection_child *base=&selection_flow_children[selection_flow_child_count++];
-    *base=(mobile_selection_child){node,parent,id,parent_id,rd32(node+0x13c),rd32(node+0x138),rdss(node+0x100)};return base;
+    for(unsigned i=0;i<selection_child_table.count;++i)
+        if(selection_flow_children[i].node==node&&selection_flow_children[i].id==id&&selection_flow_children[i].parent==parent&&selection_flow_children[i].parent_id==parent_id){
+            ui_table_touch(&selection_child_table,i,node);return &selection_flow_children[i];
+        }
+    int slot=ui_table_add(&selection_child_table,node,id,&(mobile_selection_child){node,parent,id,parent_id,rd32(node+0x13c),rd32(node+0x138),rdss(node+0x100)});
+    return slot<0?NULL:&selection_flow_children[slot];
 }
 static mobile_selection_flow *selection_flow_base(uint64_t node,uint64_t header){
     uint32_t id=rd32(node+0x1e4),header_id=rd32(header+0x1e4);
-    for(unsigned i=0;i<selection_flow_count;++i)
-        if(selection_flows[i].node==node&&selection_flows[i].id==id&&selection_flows[i].header==header&&selection_flows[i].header_id==header_id)return &selection_flows[i];
-    if(selection_flow_count==512){static unsigned once;if(!once++)fprintf(stderr,"FP_UI_REGISTRY_FULL selection_flows=512\n");return NULL;}
-    mobile_selection_flow *base=&selection_flows[selection_flow_count++];
-    *base=(mobile_selection_flow){.node=node,.header=header,.id=id,.header_id=header_id,
+    for(unsigned i=0;i<selection_flow_table.count;++i)
+        if(selection_flows[i].node==node&&selection_flows[i].id==id&&selection_flows[i].header==header&&selection_flows[i].header_id==header_id){
+            ui_table_touch(&selection_flow_table,i,node);return &selection_flows[i];
+        }
+    mobile_selection_flow entry={.node=node,.header=header,.id=id,.header_id=header_id,
         .header_ignore=rd32(header+0x1e0)&4u,.wrap=rd8(node+0x2a8),.shrink=rd8(node+0x2a9)};
-    base->header_anchors=rd32(header+0x13c);base->header_dock=rd32(header+0x138);
-    base->header_x=rdss(header+0xc0);base->header_y=rdss(header+0xc4);
-    memcpy(base->padding,(void*)(uintptr_t)(node+0x280),16);memcpy(base->requested,(void*)(uintptr_t)(node+0x210),16);return base;
+    entry.header_anchors=rd32(header+0x13c);entry.header_dock=rd32(header+0x138);
+    entry.header_x=rdss(header+0xc0);entry.header_y=rdss(header+0xc4);
+    memcpy(entry.padding,(void*)(uintptr_t)(node+0x280),16);memcpy(entry.requested,(void*)(uintptr_t)(node+0x210),16);
+    int slot=ui_table_add(&selection_flow_table,node,id,&entry);return slot<0?NULL:&selection_flows[slot];
 }
 static uint64_t selection_named_child(uint64_t node,const char *wanted){
     unsigned count=0;

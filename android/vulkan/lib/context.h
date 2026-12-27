@@ -10,6 +10,7 @@
 #include <vector>
 #include "objects.h"
 #include "pipeline.h"
+#include "quad_cover.h"
 
 namespace rdvk {
 
@@ -74,6 +75,13 @@ public:
     bool fp_skip_draw();
     void fp_clamp_dispatch(uint32_t& x, uint32_t& y);
     void present(SwapChainObject* swapchain, uint32_t interval);
+    /* ---- the still city (city_picture.cpp): the last finished picture of the 3D view, kept and put back */
+    void city_frame();                       /* after a present: the next frame begins */
+    void city_scene();                       /* a tone map draws the 3D view into the current target */
+    void city_before_draw();                 /* only while city_watch_: the interface begins */
+    void city_cleared(const Texture* t);     /* a screen that covers everything clears the target */
+    void city_forget(const Object* o);
+    void city_audit(Texture* t);
     /* Raw barriers for the presenter; reset of the per-command-buffer caches after a submission. */
     void barrier(const VkImageMemoryBarrier& b, VkPipelineStageFlags src, VkPipelineStageFlags dst);
     void flush_barriers();
@@ -133,6 +141,26 @@ public:
 private:
     friend struct PipelineCache;
     void begin_pass();
+    /* Depth-stencil targets no shader can read (the interface's): a pass loads and stores them only when one of
+     * its draws needs that; depth_lean.h has the rules.  debug.fp.rdvk_depth_lean=0 switches it off live. */
+    static bool lean_texture(const Texture* t);
+    static bool lean_view(const View* v);
+    bool lean_bound() const;                           /* the bound depth target is managed in the coming pass */
+    void lean_needs(uint8_t& tests, uint8_t& writes) const;
+    void lean_materialize(Texture* t);
+    void lean_frame();
+    depth_lean::Pass lean_pass_;
+    bool lean_ = false, lean_full_ = false, lean_restart_ = false, lean_enabled_ = true, lean_none_ = true;
+    bool dsv_partial_ = false;                         /* the bound depth target is larger than a colour target */
+    uint32_t lean_index_ = 0, lean_slot_ = 0;          /* managed passes of this frame; the current one */
+    std::vector<uint8_t> lean_hint_, lean_next_;       /* per pass: had to be full, last frame and this one */
+    uint64_t lean_stats_[3] = {};                      /* passes, full, restarts */
+    /* A pass whose first draw overwrites the whole target does not load it; quad_cover.h has the rules. */
+    struct DrawCall { uint32_t count = 0, first = 0; int32_t base = 0; };
+    bool quad_points(quad_cover::Point (&points)[6]) const;
+    DrawCall cover_draw_;                              /* the indexed draw prepare_draw works on */
+    bool covered_ = false, cover_enabled_ = true;      /* this pass started without its old contents */
+    uint64_t cover_stats_ = 0;
     void end_pass(uint8_t why = PE_OTHER);
     void open_query(Query* q);
     void close_query(Query* q);
@@ -172,6 +200,10 @@ private:
         d3d::VIEWPORT viewport{}; bool viewport_set = false; d3d::RECT scissor{}; bool scissor_set = false;
     } fp_saved_;
     uint64_t fp_minmax_key_ = 0;
+    Texture* city_picture_ = nullptr;        /* our copy */
+    Texture* city_of_ = nullptr;             /* the target the copy belongs to */
+    Texture* city_target_ = nullptr;         /* target of this frame's 3D view, null: none yet */
+    bool city_watch_ = false, city_done_ = false, city_expected_ = false, city_audit_ = false, city_first_ = false, city_log_ = false;
     const PipelineLayout* graphics_layout_ = nullptr;
 
     /* pipeline state */

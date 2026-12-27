@@ -2,6 +2,7 @@
 #include "cpu64.h"
 int frostpunk_mobile_submit(unsigned action,float dx,float dy,float zoom,float angle);
 unsigned frostpunk_mobile_context(float x,float y);
+unsigned frostpunk_mobile_context_poll(float x,float y);
 int frostpunk_mobile_world_map_active(void); /* atomic game-thread snapshot; no guest dereference */
 uint64_t frostpunk_mobile_swipe_target(float x,float y,int direction);
 uint64_t frostpunk_mobile_tap_target(float x,float y,int width,int height);

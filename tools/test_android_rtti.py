@@ -195,7 +195,7 @@ def main():
          ROOT / 'android/host/win64_rtti.c', '-Wl,--gc-sections', '-Wl,-z,max-page-size=16384', '-pthread', '-o', arm])
     if pins != {name: sha(ROOT / name) for name in files}:
         raise ValueError('Owned qualification source changed during proof')
-    msvc = Path('C:/Program Files/Microsoft Visual Studio/18/Community/VC/Tools/MSVC/14.51.36231')
+    msvc = bins.parents[2]
     native_sources = {str(path): sha(path) for path in [msvc / 'include/rttidata.h', msvc / 'crt/src/vcruntime/rtti.cpp']}
     report = dict(success=True, sources=pins, native_reference_sources=native_sources, original_sha256=cfg['original_exe_sha256'],
         original_import=imports, original_spans=spans, original_sfx_closure=dict(path=str((OUT / 'original-sfx-rtti.json').relative_to(ROOT)),

@@ -1,4 +1,6 @@
+#include "zip_files.h"
 static unsigned input_cancels,text_cancels;
+void fp_data_close(fp_data_file *file){(void)file;}
 void frostpunk_android_cancel_input(void){++input_cancels;}
 void frostpunk_mobile_text_cancel(void){++text_cancels;}
 #define main unused_window_main
@@ -10,8 +12,11 @@ static int skip_update,deliver_in_update;
 static uint64_t update_hwnd;
 static message *update_message;
 void L_000140EC7240(CPU *cpu);
+static void fp_temperature_ui_before(CPU *cpu){(void)cpu;}
 static void fp_mobile_ui_before(CPU *cpu){(void)cpu;}
+static void fp_mobile_ui_after(CPU *cpu,uint64_t screen){(void)cpu;(void)screen;}
 static void fp_mobile_text_process(CPU *cpu){(void)cpu;}
+static void fp_port_frame_limit_update(CPU *cpu){(void)cpu;}
 static void fp_original_L_000140EC7240(CPU *cpu){(void)cpu;++render_calls;}
 static void fp_original_L_000140E74B30(CPU *cpu){
     ++update_calls;

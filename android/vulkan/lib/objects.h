@@ -10,6 +10,7 @@
 #include <mutex>
 #include <string>
 #include <vector>
+#include "depth_lean.h"
 #include "d3d.h"
 #include "device.h"
 #include "shader_interface.h"
@@ -67,6 +68,13 @@ struct Buffer : Resource {
     int32_t chunk = -1;                 /* dynamic: stream chunk retained for the current contents */
     bool dynamic = false, staging = false;
     std::vector<uint8_t> shadow;        /* staging buffers: contents for CPU reads */
+    std::vector<uint8_t> head;          /* vertex and index buffers only the CPU writes: a copy of their first bytes (quad_cover.h) */
+    void keep_head(uint32_t at, const uint8_t* data, uint32_t bytes) {
+        if (dynamic || staging || !(desc.BindFlags & 3) || (desc.BindFlags & ~3u)) return;   /* 1 vertex, 2 index */
+        const uint32_t size = desc.ByteWidth < 1024 ? desc.ByteWidth : 1024;
+        if (head.empty()) { if (!at && bytes >= size) head.assign(data, data + size); }
+        else if (at < size) memcpy(head.data() + at, data, bytes < size - at ? bytes : size - at);
+    }
     void* geometry = nullptr;           /* mobile geometry: static index buffer state (geometry.cpp) */
     /* Dynamic contents that outlived their stream chunk move to an allocation of their own until
      * the next DISCARD (Context::compact_stream). */
@@ -111,6 +119,8 @@ struct Texture : Resource {
     bool runtime_atlas = false;
     uint32_t source_width = 0, source_height = 0; /* exact pre-shrink dimensions, including odd edges */
     uint8_t shrink = 0;                 /* halvings of interface art at creation (ui_texture_shrink.h) */
+    depth_lean::Contents ds;            /* depth targets no shader has read: see Context::lean_bound */
+    bool shader_read = false;           /* a depth texture that was once in a read-only layout; stays set */
     VkImageLayout layout(uint32_t mip, uint32_t layer) const { return layouts[layer * mips + mip]; }
     uint32_t sub_width(uint32_t mip) const { return std::max(1u, width >> mip); }
     uint32_t sub_height(uint32_t mip) const { return std::max(1u, height >> mip); }

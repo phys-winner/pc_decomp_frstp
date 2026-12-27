@@ -81,11 +81,11 @@ class PortSettingsLocalizationTest(unittest.TestCase):
                            'ModelDetail', 'ModelDetailAuto', 'ModelDetailFull', 'ModelDetailHigh',
                            'ModelDetailMedium', 'ModelDetailLow', 'ModelDetailLowest', 'BuildingModels',
                            'FreeBuilding', 'Tessellation', 'TessellationWarning', 'TessellationConfirm', 'TessellationCancel',
-                           'TextInputHint', 'TextInputCancel', 'TextInputOK')
+                           'TextInputHint', 'TextInputCancel', 'TextInputOK', 'FrameLimitCustom', 'PauseLowFps', 'PauseCityReuse')
         self.assertEqual(LABELS, expected_labels)
         expected_keys = {PREFIX + key for key in expected_labels}
         expected_keys.update((PREFIX + 'GestureHelpText', PREFIX + 'GestureHelpClose'))
-        self.assertEqual(len(expected_keys), 30)
+        self.assertEqual(len(expected_keys), 33)
         _, developer_words = developer_translations()
         expected_keys.update(PREFIX + 'Debug/' + key for key in developer_words)
         required = {text[1:] for _, text, _ in ROWS}
@@ -111,6 +111,29 @@ class PortSettingsLocalizationTest(unittest.TestCase):
                          'This setting may make the game unstable.\n\nTakes effect after a restart.')
         self.assertEqual(values['ru'][PREFIX + 'TessellationWarning'],
                          'Эта настройка может привести к нестабильной работе игры.\n\nВступит в силу после перезапуска.')
+
+    def test_pause_rows_are_localized(self):
+        values = translations()
+        low = {language: values[language][PREFIX + 'PauseLowFps'] for language in LANGUAGES}
+        reuse = {language: values[language][PREFIX + 'PauseCityReuse'] for language in LANGUAGES}
+        self.assertEqual((low['en'], reuse['en']), ('Lower frame rate in pause', 'Do not redraw the still city in pause'))
+        self.assertEqual((low['ru'], reuse['ru']), ('Снижать частоту кадров на паузе', 'Не перерисовывать город на паузе'))
+        # No number: the idle rate depends on the frame limit (60 -> 30, 72 -> 36, 30 and less unchanged).
+        for language, caption in low.items():
+            self.assertNotRegex(caption, r'\d', language)
+        for captions in (low, reuse):
+            self.assertEqual(len(set(captions.values())), len(LANGUAGES))
+            for language, caption in captions.items():
+                self.assertLessEqual(len(caption), 45, language)  # the longest caption that is known to fit
+
+    def test_exact_frame_limit_option_is_localized(self):
+        values = translations()
+        for language in LANGUAGES:
+            # Three full stops: the settings font of some languages has no ellipsis character.
+            self.assertTrue(values[language][PREFIX + 'FrameLimitCustom'].endswith('...'), language)
+            self.assertNotIn('\u2026', values[language][PREFIX + 'FrameLimitCustom'])
+            for key in ('FrameLimit', 'TextInputOK', 'TextInputCancel'):  # title and buttons of the dialog
+                self.assertTrue(values[language][PREFIX + key], (language, key))
 
     def test_actual_game_tables_preserve_every_old_string(self):
         archive = ROOT / 'build/raw-archives/localizations'
@@ -160,13 +183,16 @@ class PortSettingsLocalizationTest(unittest.TestCase):
             stream.seek(row[3])
             original = stream.read(row[1])
         result, insert, inserted_bytes = resource(original)
-        self.assertEqual([number for number, _, _ in ROWS], [n for n in range(21, 35) if n != 26])
-        self.assertEqual(struct.unpack_from('<I', result, 0x160)[0], 32)
+        # The menu lists the rows in this order: 35 and 36 belong to the frame limit.
+        self.assertEqual([number for number, _, _ in ROWS], [21, 22, 23, 24, 25, 27, 28, 35, 36, 29, 30, 31, 32, 33, 34])
+        self.assertEqual(struct.unpack_from('<I', result, 0x160)[0], 34)
         self.assertNotIn(b'\1Render scale\0', result)
         self.assertIn(b'\1@UI/Android/RenderScale\0', result)
         for _, label, _ in ROWS:
             self.assertEqual(result.count(b'\1' + label.encode() + b'\0'), 1)
         by_id = {number: (number, label, options) for number, label, options in ROWS}
+        self.assertEqual(by_id[27], (27, '@UI/Android/Upscaling',
+                                     [(0, '@UI/Android/Bilinear'), (1, 'FSR 1'), (3, 'SGSR 1'), (2, 'FSR 3.1')]))
         self.assertEqual(by_id[28], (28, '@UI/Android/FrameLimit', [(0, '@UI/Android/FrameLimitAuto')]))
         self.assertEqual(by_id[29], (29, '@UI/Android/GestureHelp', [(0, '@UI/Menu/Settings/Off'), (1, '@UI/Menu/Settings/On')]))
         self.assertEqual(by_id[30][0], 30)
@@ -176,6 +202,8 @@ class PortSettingsLocalizationTest(unittest.TestCase):
         self.assertEqual([value for value, _ in by_id[32][2]], [0, 1, 2, 3, 4])
         self.assertEqual(by_id[33], (33, '@UI/Android/FreeBuilding', [(0, '@UI/Menu/Settings/Off'), (1, '@UI/Menu/Settings/On')]))
         self.assertEqual(by_id[34], (34, '@UI/Android/Tessellation', [(0, '@UI/Menu/Settings/Off'), (1, '@UI/Menu/Settings/On')]))
+        self.assertEqual(by_id[35], (35, '@UI/Android/PauseLowFps', [(0, '@UI/Menu/Settings/Off'), (1, '@UI/Menu/Settings/On')]))
+        self.assertEqual(by_id[36], (36, '@UI/Android/PauseCityReuse', [(0, '@UI/Menu/Settings/Off'), (1, '@UI/Menu/Settings/On')]))
         self.assertEqual(result.count(b'\1@UI/Android/FrameLimitAuto\0'), 1)
         head = b'\1FrostpunkSettingCombo\0'
         for number, label, _ in ROWS:

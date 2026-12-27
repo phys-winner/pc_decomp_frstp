@@ -121,7 +121,7 @@ def build_dex():
                     '-R', str(compiled), '-A', str(assets), '-o', str(OUT / 'launcher/resources.apk')], check=True)
     sources = [work / 'src/MainActivity.java']
     sources[0].write_text(main, encoding='utf-8')
-    for name in ('TouchControls', 'NativeLibrary', 'PortSupport', 'PortProfile', 'GameWatchActivity', 'CrashReport', 'TextInputDialog', 'DebugCommands'):
+    for name in ('TouchControls', 'NativeLibrary', 'PortSupport', 'PortProfile', 'GameWatchActivity', 'CrashReport', 'TextInputDialog', 'FrameLimitDialog', 'DebugCommands'):
         target = work / ('src/%s.java' % name)
         target.write_text((ROOT / ('android/app/%s.java' % name)).read_text(encoding='utf-8')
                           .replace('com.frostpunk.staticrecomp.probe', package), encoding='utf-8')
@@ -233,6 +233,7 @@ def package(runtime, name, dxvk=None, native_libraries=()):
     replace['lib/arm64-v8a/libpurple_turnip.so'] = (fb.GPU_RUNTIME / 'vulkan.ad07xx.so', zipfile.ZIP_DEFLATED)
     replace.update({'lib/arm64-v8a/' + name: (fb.GPU_RUNTIME / name, zipfile.ZIP_DEFLATED) for name in fb.GPU_LIBS})
     replace.update({'assets/licenses/' + p.name: (p, zipfile.ZIP_DEFLATED) for p in (fb.GPU_RUNTIME / 'licenses').iterdir()})
+    replace['assets/licenses/SGSR1.txt'] = (ROOT / 'reference/sgsr1/LICENSE', zipfile.ZIP_DEFLATED)
     with zipfile.ZipFile(FL18_APK) as fl18:
         # The base APK's DXVK libraries pass through here unchanged; tools/build_release.py drops them.
         for lib in ('lib/arm64-v8a/libdxvk_d3d11.so', 'lib/arm64-v8a/libdxvk_dxgi.so'):

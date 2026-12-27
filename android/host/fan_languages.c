@@ -22,8 +22,13 @@ unsigned fp_fan_language_count(void) { return count; }
 
 uint64_t fp_fan_language_registry(CPU *cpu, uint64_t original) {
     if (count > BUILTIN_LANGUAGES) return (uintptr_t)registry;
-    const char *enabled = getenv("FROSTPUNK_FAN_LANGUAGES");
-    if (!enabled || !*enabled || !rd64(rd64(original + 8) + 0x10)) return original;
+    // The launcher sets the variable before the game starts, and the game asks for the registry many times a frame.
+    static const char *enabled;
+    if (!enabled) {
+        const char *value = getenv("FROSTPUNK_FAN_LANGUAGES");
+        enabled = value ? value : "";
+    }
+    if (!*enabled || !rd64(rd64(original + 8) + 0x10)) return original;
 
     static const struct {
         const char *code, *name, *guid;

@@ -8,6 +8,7 @@ public final class FrostpunkHooks implements PortHooks {
     public static final String NATIVE_RENDERER = "vulkan";
     public static final String NATIVE_TURNIP_RENDERER = "vulkan-turnip";
     public static final String NATIVE_PANVK_RENDERER = "vulkan-panvk";
+    public static final String NATIVE_RADV_RENDERER = "vulkan-radv";
     static final String ASKED_NATIVE = "asked.nativeVulkan";
 
     public static boolean panvkRenderer(String renderer) { return NATIVE_PANVK_RENDERER.equals(renderer); }
@@ -38,6 +39,11 @@ public final class FrostpunkHooks implements PortHooks {
         Spec.Distribution d = distribution != null ? spec.distribution(distribution) : null;
         RendererFailure failure = RendererFailure.last(context, spec, d != null ? d : spec.distributions.get(0));
         return failure == null ? "" : failure.diagnostics;
+    }
+
+    /** Refuses a folder with another build of Frostpunk.exe before it is taken. */
+    @Override public void verifyInstallation(Context context, String distribution, String part, java.io.File folder) throws java.io.IOException {
+        FrostpunkExe.check(context, folder);
     }
 
     @Override public void migrate(Context context) {

@@ -242,6 +242,7 @@ uint32_t create_buffer(const d3d::BUFFER_DESC& desc, const d3d::SUBRESOURCE_DATA
         if (b->mapped) memcpy(b->mapped, reinterpret_cast<const void*>(data->pSysMem), desc.ByteWidth);
         else g_ctx.upload_buffer(b, 0, reinterpret_cast<const void*>(data->pSysMem), desc.ByteWidth, false);
         geometry::buffer_created(b, desc, reinterpret_cast<const void*>(data->pSysMem));
+        b->keep_head(0, reinterpret_cast<const uint8_t*>(data->pSysMem), desc.ByteWidth);
     }
     *out = b;
     return d3d::HR_S_OK;

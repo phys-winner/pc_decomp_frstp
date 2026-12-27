@@ -9,6 +9,7 @@ static void check_g1_round3(const CPU *caller){
     fixture_ui_fix("");scale=200;
     for(unsigned generation=0;generation<2300;++generation){
         unsigned char (*storage)[0x600]=generation?law:early;
+        for(unsigned i=0;i<10;++i)guest_destroy((uintptr_t)storage[i],0x600);
         memset(storage,0,sizeof(law));
         for(unsigned i=0;i<10;++i){
             n[i]=(uintptr_t)storage[i];wr64(n[i],GVA(i==0?0x141D7B0B0:i==6?0x141D796F8:i==8||i==9?0x141D79F78:0x141D78A60));

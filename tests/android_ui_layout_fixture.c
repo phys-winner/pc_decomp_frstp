@@ -64,6 +64,29 @@ static uint64_t monotonic_ns(void){
  return (uint64_t)now.tv_sec*UINT64_C(1000000000)+(uint64_t)now.tv_nsec;
 }
 #include "mobile_ui_fix.inc"
+/* Keep the layout-only fixture's production drawing measurement dependencies verbatim. */
+static float visual_bottom(uint64_t node,unsigned depth,unsigned *budget);
+static float visual_extent(uint64_t node,unsigned depth,unsigned *budget){
+    uint64_t type=rd64(node);unsigned flags=rd32(node+0x1e0);float own=rdss(node+0x104);
+    if(!isfinite(own)||own<0||own>2000)own=0;
+    unsigned leaf=type==GVA(0x141DA74C8)||type==GVA(0x141DED7D8)||type==GVA(0x141D796F8)||type==GVA(0x141DE15E0)||type==GVA(0x1420C25C8)||(flags&0x4000000u);
+    if(leaf||!rd64(node+0x220)||depth>=8)return own;
+    unsigned layout=type==GVA(0x141D78A60)||type==GVA(0x141DE0A48)||type==GVA(0x141EDFC48)||type==GVA(0x141EDF7C8);
+    return fmaxf(layout?0:own,visual_bottom(node,depth+1,budget));
+}
+static float visual_bottom(uint64_t node,unsigned depth,unsigned *budget){
+    float bottom=0;unsigned count=0;
+    for(uint64_t child=rd64(node+0x220);child&&count++<256&&*budget;child=rd64(child+0x240)){
+        --*budget;
+        if(rd32(child+0x1e0)&2)continue;
+        float b=rdss(child+0xf4);if(!isfinite(b)||b<=0||b>8)continue;
+        if(rd64(child)==GVA(0x141D796F8)&&rdss(child+0x104)>=700)continue;
+        float edge=rdss(child+0xc4)+rdss(child+0xd4)*b+visual_extent(child,depth,budget)*b;
+        if(isfinite(edge)&&edge<2000)bottom=fmaxf(bottom,edge);
+    }
+    return bottom;
+}
+static float selection_pad_bottom;
 #include "mobile_selection_columns.inc"
 static CPU cpu;
 static void flow(void){CPU c=cpu;c.rcx=(uintptr_t)layout;push64(&c,0);dispatch(&c,UINT64_C(0x141097460));assert(!allocations&&c.rsp==cpu.rsp);}
@@ -113,20 +136,20 @@ int main(void){
  setup_generator();flow();assert(rdss((uintptr_t)layout+0x104)==588);
  applied_scale=200;float generator_height=225;selection_columns(&cpu,(uintptr_t)layout,0,&generator_height,1);
  for(unsigned n=0;n<627;++n)flow();
- assert(rdss((uintptr_t)layout+0x100)==673&&rdss((uintptr_t)layout+0x104)==394&&generator_height==394);
- assert(rdss((uintptr_t)children[1]+0xc0)==342&&rdss((uintptr_t)children[1]+0xc4)==36&&rdss((uintptr_t)children[1]+0x100)==331);
+ assert(rdss((uintptr_t)layout+0x100)==673&&rdss((uintptr_t)layout+0x104)==372&&generator_height==1000);
+ assert(rdss((uintptr_t)children[1]+0xc0)==342&&rdss((uintptr_t)children[1]+0xc4)==14&&rdss((uintptr_t)children[1]+0x100)==331);
  applied_scale=100;generator_height=225;selection_columns(&cpu,(uintptr_t)layout,0,&generator_height,1);flow();
  assert(rdss((uintptr_t)layout+0x100)==331&&rdss((uintptr_t)layout+0x104)==588&&generator_height==588&&rd32((uintptr_t)children[1]+0x13c)==6);
  relayouts=flag_calls=0;
  setup();flow();
  applied_scale=200;float height=225;CPU saved=cpu;assert(selection_columns(&cpu,(uintptr_t)layout,0,&height,1)==1);assert(!memcmp(&cpu,&saved,sizeof(cpu)));
  flow();assert(rdss((uintptr_t)children[0]+0xc0)==0&&rdss((uintptr_t)children[0]+0xc4)==0);
- assert(rdss((uintptr_t)children[1]+0xc0)==342&&rdss((uintptr_t)children[1]+0xc4)==36);
- assert(rdss((uintptr_t)children[2]+0xc0)==342&&rdss((uintptr_t)children[2]+0xc4)==81);
- assert(rdss((uintptr_t)layout+0x104)==394&&height==394&&rdss((uintptr_t)layout+0x100)==673);
+ assert(rdss((uintptr_t)children[1]+0xc0)==342&&rdss((uintptr_t)children[1]+0xc4)==14);
+ assert(rdss((uintptr_t)children[2]+0xc0)==342&&rdss((uintptr_t)children[2]+0xc4)==59);
+ assert(rdss((uintptr_t)layout+0x104)==372&&height==1000&&rdss((uintptr_t)layout+0x100)==673);
  assert(rdss((uintptr_t)children[0]+0x100)==331&&rd32((uintptr_t)children[0]+0x13c)==0);
  assert(relayouts==1&&flag_calls==1);for(unsigned n=0;n<627;++n){height=225;selection_columns(&cpu,(uintptr_t)layout,0,&height,1);flow();}
- assert(relayouts==1&&flag_calls==1&&rdss((uintptr_t)children[2]+0xc4)==81);
+ assert(relayouts==1&&flag_calls==1&&rdss((uintptr_t)children[2]+0xc4)==59);
  assert(rdss((uintptr_t)layout+0x100)==673&&rdss((uintptr_t)children[1]+0x100)==331&&rd32((uintptr_t)children[1]+0x13c)==0);
  assert(rdss((uintptr_t)children[3]+0x100)==331&&rd32((uintptr_t)children[3]+0x13c)==0);
  wr32((uintptr_t)children[3]+0x34,0);wr32((uintptr_t)children[3]+0x1e0,0);flow();
@@ -153,5 +176,5 @@ int main(void){
  wrss((uintptr_t)children[1]+0x104,78);flow();assert(rdss((uintptr_t)layout+0x104)==124&&rdss((uintptr_t)children[2]+0xc4)==94);
  wr32((uintptr_t)children[2]+0x30,2);flow();assert(rdss((uintptr_t)layout+0x104)==124);
  wr8((uintptr_t)layout+0x2aa,1);flow();assert(rdss((uintptr_t)layout+0x104)==94);
- puts("{\"success\":true,\"real_original_flow_overwrites_manual_positions\":true,\"native_header_exclusion\":true,\"native_body_flow_retained\":true,\"native_shrink_588_to_394\":true,\"native_citizen_wrapper_shrink_500_to_200_to_124\":true,\"native_actions_follow_table_height\":true,\"hidden_children_excluded\":true,\"original_width_runaway_214765_reproduced\":true,\"stable_width_673_after_627_passes\":true,\"actual_generator_single_tab_body\":true,\"generator_restore_height_588\":true,\"hidden_body_anchors_detached\":true,\"deferred_anchor_width_recovered\":true,\"restore_scale100\":true,\"cpu_preserved\":true}");
+ puts("{\"success\":true,\"real_original_flow_overwrites_manual_positions\":true,\"native_header_exclusion\":true,\"native_body_flow_retained\":true,\"native_shrink_588_to_372_q31_generator_height_1000\":true,\"native_citizen_wrapper_shrink_500_to_200_to_124\":true,\"native_actions_follow_table_height\":true,\"hidden_children_excluded\":true,\"original_width_runaway_214765_reproduced\":true,\"stable_width_673_after_627_passes\":true,\"actual_generator_single_tab_body\":true,\"generator_restore_height_588\":true,\"hidden_body_anchors_detached\":true,\"deferred_anchor_width_recovered\":true,\"restore_scale100\":true,\"cpu_preserved\":true}");
 }

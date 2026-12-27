@@ -16,7 +16,7 @@ LABELS = ('RenderScale', 'OutputResolution', 'MobileEffects', 'ObjectHighlight',
           'InterfaceScale', 'DeveloperMenu', 'Upscaling', 'Bilinear', 'FrameLimit', 'FrameLimitAuto', 'GestureHelp', 'SwitchInterface',
           'ModelDetail', 'ModelDetailAuto', 'ModelDetailFull', 'ModelDetailHigh', 'ModelDetailMedium', 'ModelDetailLow', 'ModelDetailLowest',
           'BuildingModels', 'FreeBuilding', 'Tessellation', 'TessellationWarning', 'TessellationConfirm', 'TessellationCancel',
-          'TextInputHint', 'TextInputCancel', 'TextInputOK')
+          'TextInputHint', 'TextInputCancel', 'TextInputOK', 'FrameLimitCustom', 'PauseLowFps', 'PauseCityReuse')
 PREFIX = 'UI/Android/'
 PHOTO_PATH_KEY = 'UI/OtherPanels/PhotoMode/Screenshotpatch'
 PHOTO_HELP_KEY = 'UI/OtherPanels/PhotoMode/TooltipCamera'

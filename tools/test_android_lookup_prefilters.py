@@ -91,9 +91,16 @@ def main():
         first = text.index('/* Only immutable main/supplemental AOT entries are cached.')
         last = text.index('void dispatch_jmp(CPU *c, uint64_t target)', first)
         body = text[first:last]
-        for old, new in [('main_static_lookup', name + '_main_lookup'), ('dispatch', name + '_dispatch'),
-                         ('call_depth', name + '_depth'), ('dispatch_calls', name + '_calls'),
-                         ('dispatch_budget', name + '_budget'), ('trace_calls', name + '_trace')]:
+        body = body.replace('__attribute__((visibility("hidden"))) int (*_Atomic fp_import_fast[HLE_COUNT])(CPU *);\n', '')
+        body = body.replace('static unsigned char fp_import_known[HLE_COUNT];\n', '')
+        for old, new in [('main_static_lookup', name + '_main_lookup'),
+                         ('frostpunk_static_target', name + '_static_target'),
+                         ('fp_budget_target', name + '_budget_target'),
+                         ('dispatch_resolved', name + '_dispatch_resolved'),
+                         ('fp_dispatch_main', name + '_dispatch_main'),
+                         ('dispatch', name + '_dispatch'), ('call_depth', name + '_depth'),
+                         ('dispatch_calls', name + '_calls'), ('dispatch_budget', name + '_budget'),
+                         ('trace_calls', name + '_trace')]:
             body = re.sub(r'\b' + old + r'\b', new, body)
         body = body.replace('void ' + name + '_dispatch(', 'FP_NOINLINE void ' + name + '_dispatch(')
         (OUT / ('dispatch_' + name + '.inc')).write_text(body)

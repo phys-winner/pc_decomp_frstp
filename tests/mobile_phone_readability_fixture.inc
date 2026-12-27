@@ -37,6 +37,8 @@ static void g2_child(uint64_t parent,uint64_t child){
 static float g2_left(uint64_t n){return rdss(n+0xc0)+rdss(n+0xd0)*rdss(n+0xf0);}
 static float g2_top(uint64_t n){return rdss(n+0xc4)+rdss(n+0xd4)*rdss(n+0xf4);}
 static float g2_ink_center(uint64_t n){return g2_left(n)+rdss(n+0x4d0)*rdss(n+0xf0)*.5f;}
+/* The engine deletes the widgets, then their memory is used again. */
+static void g2_delete(unsigned char (*nodes)[0x600],unsigned count){for(unsigned i=0;i<count;++i)guest_destroy((uintptr_t)nodes[i],0x600);memset(nodes,0,count*0x600);}
 static void check_g2_cache_reloads(const CPU *caller){
     enum {CAPTIONS=480,GENERATIONS=12};
     unsigned char (*batch)[0x600]=calloc(CAPTIONS+3,0x600);assert(batch);
@@ -55,7 +57,7 @@ static void check_g2_cache_reloads(const CPU *caller){
     wr32(held_root+0x1e0,2); /* Hidden live owner must retain its original font11. */
     wr64(GVA(0x1429822D0),(uintptr_t)handles);wr32(GVA(0x1429822D0)+8,2);
     for(unsigned generation=0;generation<GENERATIONS;++generation){
-        memset(batch,0,(CAPTIONS+3)*0x600);
+        g2_delete(batch,CAPTIONS+3);
         unsigned id=60000+generation*512;
         g2_node(screen,"",id,UINT64_C(0x141D7B0B0),640,360);
         g2_node(root,"EXT_NOTIFICATION_PANEL",id+1,UINT64_C(0x141D78A60),200,50);
@@ -66,7 +68,7 @@ static void check_g2_cache_reloads(const CPU *caller){
         for(unsigned i=0;i<CAPTIONS;++i)assert(rdss((uintptr_t)batch[i+3]+0x3a0)==24);
     }
     /* A later real item must still fit after 5,760 replaced text identities. */
-    memset(batch,0,(CAPTIONS+3)*0x600);
+    g2_delete(batch,CAPTIONS+3);
     g2_node(screen,"",69000,UINT64_C(0x141D7B0B0),640,360);
     g2_node(root,"EXT_ECONOMY_PANEL",69001,UINT64_C(0x141D78A60),640,360);
     g2_node(parent,"WORKFORCE_HEADER_BUTTON",69002,UINT64_C(0x141D79F78),80,38);
@@ -146,7 +148,62 @@ static void check_construction_caption_replay(const CPU *caller){
     assert(fabsf(rdss(text+0xc0)-11)<.01f);
     puts("{\"construction_caption_replay_120_frames\":true,\"disable_restores_authored_slot\":true}");
 }
+static void check_hud_newsflash_flags(const CPU *caller){
+    enum {SCREEN, QUEST, OBJECTIVES, OBJECTIVE_PANEL, OBJECTIVE_ICON, OBJECTIVE, BANNER, TUTORIAL, RIBBON,
+          TUTORIAL_ICON, CAPTION, FLASH, MILESTONE, WARNING, SEQUENCE, COUNT};
+    _Alignas(16) unsigned char storage[COUNT][0x600]={0};uint64_t nodes[COUNT];
+    const char *names[]={"","EXT_QUEST_PANEL","OBJECTIVES","OBJECTIVE_PANEL","icon","TEXT","EXT_NOTIFICATION_PANEL",
+        "TUTORIAL_NOTIFICATION_PANEL","TUTORIAL_NOTIFICATION","icon","TEXT","EXT_NEWSFLASH_NOTIFICATION_PANEL",
+        "EXT_NEWSFLASH_MILESTONE_NOTIFICATION_PANEL","EXT_DILEMMA_SMALL_PANEL","EXT_SEQUENCE_MESSAGE_PANEL"};
+    const unsigned parents[]={0,SCREEN,QUEST,OBJECTIVES,OBJECTIVE_PANEL,OBJECTIVE_PANEL,SCREEN,BANNER,TUTORIAL,
+        RIBBON,RIBBON,SCREEN,SCREEN,SCREEN,SCREEN};
+    for(unsigned i=0;i<COUNT;++i){
+        nodes[i]=(uintptr_t)storage[i];
+        g2_node(nodes[i],names[i],72000+i,i==SCREEN?UINT64_C(0x141D7B0B0):i==OBJECTIVE||i==CAPTION
+            ?UINT64_C(0x141DED7D8):UINT64_C(0x141D78A60),i==SCREEN?640:180,i==SCREEN?360:40);
+        if(i)g2_child(nodes[parents[i]],nodes[i]);
+    }
+    uint64_t quest=nodes[QUEST],tutorial=nodes[TUTORIAL],screen=nodes[SCREEN];
+    CPU cpu=*caller;cpu.rcx=screen;fixture_ui_fix("");
+    hud_flag_targets[0]=quest;hud_flag_targets[1]=tutorial;
+    for(unsigned native_ui=0;native_ui<=1;++native_ui){
+        scale=native_ui?100:200;
+        for(unsigned deferred=0;deferred<=1;++deferred){
+            hud_flag_deferred=deferred;hud_flag_requests=0;
+            wr32(quest+0x1e0,0x200);wr32(tutorial+0x1e0,0x400);
+            for(unsigned frame=0;frame<6;++frame){
+                unsigned flash=frame>=1&&frame<=3,milestone=frame==4;
+                wr32(nodes[FLASH]+0x1e0,flash?0:2);wr32(nodes[MILESTONE]+0x1e0,milestone?0:2);
+                wr32(nodes[WARNING]+0x1e0,2);wr32(nodes[SEQUENCE]+0x1e0,2);
+                /* Existing native hide, consumed between passes. On the next frame
+                 * the port must not clear it, and native show returns both HUDs. */
+                if(frame==2||frame==3){hud_flag_enqueue(quest,frame==2);hud_flag_enqueue(tutorial,frame==2);}
+                g2_before_native(&cpu);
+                assert(rd32(quest+0x1e0)==(frame==3?0x202u:0x200u));
+                assert(rd32(tutorial+0x1e0)==(frame==3?0x402u:0x400u));
+                /* A native-hidden tutorial is not reformatted in the before pass. */
+                assert(rdss(nodes[CAPTION]+0x3a0)==(native_ui||frame==3?14:24));
+                hud_flag_flush();
+                fp_mobile_ui_after(&cpu,screen);hud_flag_flush();
+                assert(rd32(quest+0x1e0)==(frame==2?0x202u:0x200u));
+                assert(rd32(tutorial+0x1e0)==(frame==2?0x402u:0x400u));
+                assert(!hud_flag_requests);
+            }
+        }
+    }
+    hud_flag_deferred=0;scale=200;
+    wr32(nodes[SEQUENCE]+0x1e0,0);fp_mobile_ui_before(&cpu);
+    assert(rd32(tutorial+0x1e0)==0x402&&rd32(quest+0x1e0)==0x200);
+    fixture_ui_fix("1000");fp_mobile_ui_before(&cpu);assert(rd32(tutorial+0x1e0)==0x400);
+    wr32(nodes[SEQUENCE]+0x1e0,2);wr32(nodes[WARNING]+0x1e0,0);
+    fp_mobile_ui_before(&cpu);assert(rd32(tutorial+0x1e0)==0x402);
+    fixture_ui_fix("10000");fp_mobile_ui_before(&cpu);assert(rd32(tutorial+0x1e0)==0x400);
+    hud_flag_targets[0]=hud_flag_targets[1]=0;
+    fixture_ui_fix("");scale=100;fp_mobile_ui_before(&cpu);g2_delete(storage,COUNT);
+    puts("{\"newsflash_hud_phase_ownership\":true}");
+}
 static void check_g2_readability(const CPU *caller,unsigned baseline){
+    check_hud_newsflash_flags(caller);
     check_f1_layout(caller);
     check_g2_cache_reloads(caller);
     check_g2_labels_after_reloads(caller);
@@ -209,7 +266,12 @@ static void check_g2_readability(const CPU *caller,unsigned baseline){
         assert(g2_top(title_dot)>g2_top(title)+rdss(title+0x104)&&g2_top(title_dot)+rdss(title_dot+0x104)*rdss(title_dot+0xf4)<g2_top(flow));
         assert(g2_top(title_line)>242&&g2_top(title_line)+rdss(title_line+0x104)*rdss(title_line+0xf4)<270);
         assert(g2_top(flow)+rdss(body+0x104)<g2_top(choices));
-        assert(fabsf(g2_left(art)+122*.55f-375)<.01f);
+        /* The visible character is the 350x350 picture inside the 800x800 art node. Since the owner's list of 12-01
+         * (0.5-dev, dilemma_art) it is drawn at .8, higher, and stands on the 640x360 canvas right of the text column
+         * (x 295..695 under the .56 mask), clear of the right and lower edge. */
+        float face=rdss(art+0xf0),face_left=g2_left(art)+g2_left(picture)*face,face_top=g2_top(art)+g2_top(picture)*face;
+        assert(fabsf(face-.8f)<.001f&&rdss(art+0xf4)==face&&fabsf(face_left-357.6f)<.01f&&fabsf(face_top-42.8f)<.01f);
+        assert(face_left>695*.56f-55.2f&&face_left+350*face<640&&face_top+350*face<360);
         /* Native animation supplies PC coordinates after the final layout pass.
          * Preserve opaque vector components, and do not apply the old -320/-180 again. */
         float input[4]={149.6f,7,19,23};CPU animation=cpu;animation.rcx=mask;animation.rdx=(uintptr_t)input;
@@ -240,10 +302,10 @@ static void check_g2_readability(const CPU *caller,unsigned baseline){
     fixture_ui_fix("");fp_mobile_ui_before(&cpu);scale=100;fp_mobile_ui_before(&cpu);
     assert(fabsf(rdss(mask+0xc0)-149.6f)<.01f&&rdss(mask+0xc4)==7&&rdss(mask+0xf0)==1);
     assert(rdss(art+0xc0)==223&&rdss(body+0x210)==294);
-    /* Announcement priority is Q29's bit, independent of Q23's warning bit. */
+    /* A nonmodal announcement does not take tutorial priority, with or without Q29 sizing. */
     scale=200;wr32(root+0x1e0,rd32(root+0x1e0)|2);
     uint64_t announcement=n[38];g2_node(announcement,"EXT_NEWSFLASH_NOTIFICATION_PANEL",53038,UINT64_C(0x141D78A60),450,100);g2_child(screen,announcement);
-    fp_mobile_ui_before(&cpu);assert(rd32(tutorial+0x1e0)&2);
+    fp_mobile_ui_before(&cpu);assert(!(rd32(tutorial+0x1e0)&2));
     fixture_ui_fix("1000");fp_mobile_ui_before(&cpu);assert(!(rd32(tutorial+0x1e0)&2));
     fixture_ui_fix("");fp_mobile_ui_before(&cpu);wr32(announcement+0x1e0,rd32(announcement+0x1e0)|2);
     fp_mobile_ui_before(&cpu);assert(!(rd32(tutorial+0x1e0)&2));

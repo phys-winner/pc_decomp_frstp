@@ -64,6 +64,8 @@ static void host_sound_pool_trim(void) {
     fp_sound_pool_trim(pool,strcmp(value,"0")!=0);
 }
 
+fp_city_share *fp_city_share_get(void) __attribute__((weak)); /* android/host/city_reuse.c */
+
 /* The older launcher toggle is also accepted by the runtime-only development APK recipe. */
 static int wanted(void) {
     char value[PROP_VALUE_MAX] = {0};
@@ -149,6 +151,7 @@ __attribute__((constructor)) static void rdvk_select(void) {
     host.geometry_detail = frostpunk_geometry_detail_level;
     host.object_highlight = frostpunk_dxvk_object_highlight;
     host.sound_pool_trim = host_sound_pool_trim;
+    host.city = fp_city_share_get ? fp_city_share_get() : NULL;
     rdvk_fn table[RDVK_HOOK_MAX] = {0};
     if (!candidate->init(&host, table)) {
         fprintf(stderr, "RDVK_DECLINED library=%s; this build has no other renderer\n", where);

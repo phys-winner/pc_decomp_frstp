@@ -21,7 +21,7 @@ def build(extra=()):
     builder.fb.LINK_FLAGS = [*builder.fb.LINK_FLAGS, *[flag for flag in extra if flag.startswith(('-Wl', '-fuse'))]]
     source_names = json.loads(builder.CANONICAL.read_text())['sources'] + builder.EXTRA_HOST
     release_host = ['android/host/' + name + '.c' for name in
-                    ('fan_languages', 'guid_search_native', 'entity_walk_native', 'visibility_native')]
+                    ('fan_languages', 'guid_search_native', 'entity_walk_native', 'visibility_native', 'city_reuse')]
     archive = vulkan_dev.build_bridge(OUT)
     runtime_units = build_localized_apk.language_units(OUT)
     visibility_build = OUT / 'visibility'
@@ -41,6 +41,7 @@ def build(extra=()):
     runtime_units[795] = str(visibility_build / 'obj/recomp_funcs_0795.o')
     native_hooks = {
         810: ('L_000140E92AF0', 'L_000140E92B80'),
+        811: ('L_000140EA93B0',),  # the 3D view is left out of a frame (city_reuse.c)
         812: ('L_000140EB45F0',),
         822: ('L_000140F8F530',),
         823: ('L_000140F9B260',),  # temperature-mode backing before FRAME's HUD children

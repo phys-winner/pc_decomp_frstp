@@ -2,15 +2,19 @@ class SwitchMenuBase {public boolean performAccessibilityAction(int action,Objec
 final class SwitchMenuCheck extends SwitchMenuBase {
     private static final int SWITCH_MENU=1<<25,SWITCH_AVAILABLE=1<<26;
     private static final int SWITCH_ACTION=0x01020000;
+    private static final class HapticFeedbackConstants {static final int LONG_PRESS=0;}
     private int switchState,switchSelection=-1,state,opens,closes,clicks,cancels,releases,performed;
-    private boolean switchTouch;
+    private boolean switchTouch,switchFan;
     private float pointerX,pointerY;
     private float stickX,stickY,cursorStickX,cursorStickY,triggerZoom;
     private boolean gamepadActive,gamepadScheduled;
     private long gamepadFrame;
     private int gamepadStops;
     private final Runnable gamepadTick=()->{};
-    private void removeCallbacks(Runnable callback){assert callback==gamepadTick;gamepadStops++;}
+    private final Runnable switchFanHold=()->{if(switchTouch&&switchSelection==-2)openSwitchFan();};
+    private void removeCallbacks(Runnable callback){if(callback==gamepadTick)gamepadStops++;}
+    private void postDelayed(Runnable callback,long delay){}
+    private void performHapticFeedback(int kind){}
     private final long[] targets=new long[5];
     private final Gesture gesture=new Gesture();
     private final class Gesture {void cancel(){cancels++;}}
@@ -52,7 +56,8 @@ final class SwitchMenuCheck extends SwitchMenuBase {
         f.event(0,400,68);f.event(2,20,20);f.event(1,20,20);
         assert f.clicks==2&&f.closes==2;
         f.event(0,400,68);f.event(3,400,68);assert f.closes==3&&f.clicks==2;
-        f.event(0,400,68);f.event(5,400,68);f.event(1,400,68);assert f.closes==5&&f.clicks==2;
+        f.event(0,400,68);assert f.switchTouch(new MotionEvent(5,400,68));
+        assert !f.switchTouch(new MotionEvent(1,400,68))&&f.closes==4&&f.clicks==2;
         f.state=0;assert !f.switchTouch(new MotionEvent(0,400,68));assert !f.switchTouch;
         assert f.cancels==7&&f.releases==7&&f.gamepadStops==7;
         assert !f.performAccessibilityAction(SWITCH_ACTION,null);
@@ -65,7 +70,7 @@ final class SwitchMenuCheck extends SwitchMenuBase {
         for(int i=0;i<5;i++)assert Math.abs(Math.hypot(f.switchX(i)-400,f.switchY(i)-172.8)-104.4)<.001;
         f.targets[1]=point(.1f,.9f);assert f.switchChoose(f.switchItem(f.switchX(1),f.switchY(1)));
         assert f.clicks==4&&f.pointerX==80&&f.pointerY==324;
-        assert f.switchChoose(-1)&&f.closes==6;
+        assert !f.switchChoose(-1)&&f.closes==5;
         System.out.println("{\"success\":true,\"switch_radial_touch_sequences\":7,\"original_button_centers\":true,\"fixed_radial_layout\":true,\"gamepad_selection\":true,\"drag_selection\":true,\"disabled_actions\":true,\"multitouch_cancel\":true,\"off_mode_passthrough\":true,\"accessibility_actions\":true}");
     }
 }

@@ -114,11 +114,28 @@ done:
     if(attached)(*vm)->DetachCurrentThread(vm);pthread_mutex_unlock(&current_mutex);return count;
 }
 #ifdef FP_GAME_RUNTIME
+/* The Activity picks the panel mode for the limit; the frame-rate vote below stays for systems without one. */
+static void request_panel_rate(app_context *c,uint32_t hz){
+    JavaVM *vm=c->app->activity->vm;JNIEnv *env=NULL;int attached=0;
+    jint state=(*vm)->GetEnv(vm,(void**)&env,JNI_VERSION_1_6);
+    if(state==JNI_EDETACHED){if((*vm)->AttachCurrentThread(vm,&env,NULL)!=JNI_OK)return;attached=1;}
+    else if(state!=JNI_OK)return;
+    jclass cls=(*env)->GetObjectClass(env,c->app->activity->clazz);
+    jmethodID method=cls?(*env)->GetMethodID(env,cls,"setPanelRate","(I)V"):NULL;
+    if(method)(*env)->CallVoidMethod(env,c->app->activity->clazz,method,(jint)hz);
+    if((*env)->ExceptionCheck(env))(*env)->ExceptionClear(env);
+    if(cls)(*env)->DeleteLocalRef(env,cls);
+    if(attached)(*vm)->DetachCurrentThread(vm);
+}
 __attribute__((visibility("default"))) void frostpunk_android_request_frame_rate(uint32_t hz){
     if(!hz||hz>1000)return;
     pthread_mutex_lock(&current_mutex);app_context *c=current;
     if(c){pthread_mutex_lock(&c->mutex);ANativeWindow *window=c->window;if(window)ANativeWindow_acquire(window);pthread_mutex_unlock(&c->mutex);
-        if(window){ANativeWindow_setFrameRate(window,(float)hz,ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT);ANativeWindow_release(window);}}
+        /* Logged like the request of a new window: at launch that one still asks for the panel's maximum, and only this
+         * second one, after the settings were loaded, carries the saved limit. */
+        int result=1;if(window){result=ANativeWindow_setFrameRate(window,(float)hz,ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT);ANativeWindow_release(window);}
+        char text[128];snprintf(text,sizeof(text),"ANDROID_FRAME_RATE_REQUEST limit fps=%u window=%d result=%d",hz,window!=NULL,result);log_text(text);
+        request_panel_rate(c,hz);}
     pthread_mutex_unlock(&current_mutex);
 }
 #endif
@@ -183,6 +200,37 @@ JNIEXPORT void JNICALL Java_com_frostpunk_staticrecomp_MainActivity_nativeTessel
     void (*answer)(int)=c&&!c->stopping&&c->runtime_handle?dlsym(c->runtime_handle,"frostpunk_tessellation_answer"):NULL;
     if(answer)answer(confirmed==JNI_TRUE);
     pthread_mutex_unlock(&current_mutex);
+}
+/* Frame limit row, "Custom...": title, OK and Cancel in the game's language, then the range and the limit in force. */
+__attribute__((visibility("default"))) int frostpunk_android_frame_limit_dialog(const uint16_t *const *texts,const uint32_t *lengths,uint32_t minimum,uint32_t maximum,uint32_t value){
+    if(!minimum||minimum>maximum||maximum>1000)return 0;
+    pthread_mutex_lock(&current_mutex);app_context *c=current;JNIEnv *env=NULL;int attached=0,ok=0;
+    JavaVM *vm=c?c->app->activity->vm:NULL;jclass cls=NULL;jstring strings[3]={NULL,NULL,NULL};
+    if(!vm||c->stopping)goto done;
+    jint state=(*vm)->GetEnv(vm,(void**)&env,JNI_VERSION_1_6);
+    if(state==JNI_EDETACHED){if((*vm)->AttachCurrentThread(vm,&env,NULL)!=JNI_OK){env=NULL;goto done;}attached=1;}
+    else if(state!=JNI_OK){env=NULL;goto done;}
+    cls=(*env)->GetObjectClass(env,c->app->activity->clazz);if(!cls)goto done;
+    jmethodID method=(*env)->GetMethodID(env,cls,"showFrameLimit","(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;III)V");
+    if(!method)goto done;
+    for(unsigned i=0;i<3;++i){
+        if(!texts[i]||!lengths[i]||lengths[i]>8192)goto done;
+        strings[i]=(*env)->NewString(env,(const jchar*)texts[i],(jsize)lengths[i]);
+        if(!strings[i]||(*env)->ExceptionCheck(env))goto done;
+    }
+    (*env)->CallVoidMethod(env,c->app->activity->clazz,method,strings[0],strings[1],strings[2],(jint)minimum,(jint)maximum,(jint)value);
+    ok=!(*env)->ExceptionCheck(env);
+ done:
+    if(env){if((*env)->ExceptionCheck(env))(*env)->ExceptionClear(env);for(unsigned i=0;i<3;++i)if(strings[i])(*env)->DeleteLocalRef(env,strings[i]);if(cls)(*env)->DeleteLocalRef(env,cls);}
+    if(attached)(*vm)->DetachCurrentThread(vm);pthread_mutex_unlock(&current_mutex);return ok;
+}
+/* 0 = cancelled.  A new limit asks the window for its rate, which takes current_mutex: call without it. */
+JNIEXPORT void JNICALL Java_com_frostpunk_staticrecomp_MainActivity_nativeFrameLimitAnswer(JNIEnv *env,jclass cls,jint value){
+    (void)env;(void)cls;
+    pthread_mutex_lock(&current_mutex);app_context *c=current;
+    void (*answer)(uint32_t)=c&&!c->stopping&&c->runtime_handle?dlsym(c->runtime_handle,"frostpunk_frame_limit_answer"):NULL;
+    pthread_mutex_unlock(&current_mutex);
+    if(answer)answer(value>0?(uint32_t)value:0);
 }
 __attribute__((visibility("default"))) int frostpunk_android_touch_text(const uint16_t *loading,uint32_t loading_len,const uint16_t *description,uint32_t description_len){
     if(!loading||!description||!loading_len||!description_len||loading_len>8192||description_len>8192)return 0;
@@ -351,7 +399,20 @@ static ANativeWindow *acquire_window(void *opaque,uint64_t *generation) {
     app_context *c=opaque;pthread_mutex_lock(&c->mutex);ANativeWindow *w=c->window;
     if(w)ANativeWindow_acquire(w);if(generation)*generation=c->generation;pthread_mutex_unlock(&c->mutex);return w;
 }
-static void release_window(ANativeWindow *window){if(window)ANativeWindow_release(window);}
+/* The last reference to a window destroys its BLASTBufferQueue. On Android 13 the JNI callback wrapper in
+ * there takes JNIEnv of the calling thread without a check, and a guest thread has none: the process died
+ * with addr=0x0 on its way to the background. While the application still publishes the window its own
+ * reference exists, so the per-frame release costs no attach. */
+static _Atomic(app_context *) window_context;static JavaVM *window_vm;
+static void release_window(ANativeWindow *window){
+    if(!window)return;
+    app_context *c=atomic_load(&window_context);
+    if(c){pthread_mutex_lock(&c->mutex);int published=window==c->window;if(published)ANativeWindow_release(window);pthread_mutex_unlock(&c->mutex);if(published)return;}
+    JNIEnv *env=NULL;int attached=window_vm&&(*window_vm)->GetEnv(window_vm,(void **)&env,JNI_VERSION_1_6)==JNI_EDETACHED
+        &&(*window_vm)->AttachCurrentThread(window_vm,&env,NULL)==JNI_OK;
+    ANativeWindow_release(window);
+    if(attached)(*window_vm)->DetachCurrentThread(window_vm);
+}
 static int stopping(void *opaque){app_context *c=opaque;pthread_mutex_lock(&c->mutex);int value=c->stopping;pthread_mutex_unlock(&c->mutex);return value;}
 static int set_pointer_visible(void *opaque,int visible) {
     app_context *c=opaque;JNIEnv *env=NULL;jclass cls=NULL;int attached=0,accepted=0;
@@ -433,6 +494,13 @@ JNIEXPORT jint JNICALL Java_com_frostpunk_staticrecomp_TouchControls_nativeConte
     (void)env;(void)cls;
     pthread_mutex_lock(&current_mutex);app_context *c=current;
     unsigned (*context)(float,float)=c&&c->runtime_handle?dlsym(c->runtime_handle,"frostpunk_mobile_context"):NULL;
+    unsigned result=context?context(x,y):0;
+    pthread_mutex_unlock(&current_mutex);return (jint)result;
+}
+JNIEXPORT jint JNICALL Java_com_frostpunk_staticrecomp_TouchControls_nativeContextPoll(JNIEnv *env,jclass cls,jfloat x,jfloat y) {
+    (void)env;(void)cls;
+    pthread_mutex_lock(&current_mutex);app_context *c=current;
+    unsigned (*context)(float,float)=c&&c->runtime_handle?dlsym(c->runtime_handle,"frostpunk_mobile_context_poll"):NULL;
     unsigned result=context?context(x,y):0;
     pthread_mutex_unlock(&current_mutex);return (jint)result;
 }
@@ -600,6 +668,7 @@ static void request_window_frame_rate(ANativeWindow *window,uint64_t generation)
         if(configure)configure(rates,count);if(limit)hz=limit();pthread_mutex_unlock(&c->mutex);}
     int result=ANativeWindow_setFrameRate(window,(float)hz,ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT);
     char text[192];snprintf(text,sizeof(text),"ANDROID_FRAME_RATE_REQUEST generation=%llu fps=%u compatibility=default result=%d physical_mode_proven=0",(unsigned long long)generation,hz,result);log_text(text);
+    if(c)request_panel_rate(c,hz);
 }
 #endif
 static void render_note(const char *line);
@@ -733,19 +802,30 @@ static int verify_game_executable(app_context *c,char *error,size_t error_size) 
     result=(jbyteArray)(*env)->CallObjectMethod(env,digest,finish);if(!result||(*env)->ExceptionCheck(env)||(*env)->GetArrayLength(env,result)!=32)goto done;
     unsigned char hash[32];char hex[65];(*env)->GetByteArrayRegion(env,result,0,32,(jbyte*)hash);if((*env)->ExceptionCheck(env))goto done;
     for(unsigned i=0;i<32;++i)snprintf(hex+i*2,3,"%02x",hash[i]);
-    if(strcmp(hex,FP_ORIGINAL_EXE_SHA256)){snprintf(error,error_size,"Original Frostpunk.exe SHA-256 mismatch: %s",hex);goto done;}
+    /* Steam gives Frostpunk out in two Windows variants with different executables; which one a player gets depends
+     * on the licence. MainActivity shows this line in the player's language (FrostpunkExe.startError). */
+    if(strcmp(hex,FP_ORIGINAL_EXE_SHA256)){
+        snprintf(error,error_size,"Unsupported Frostpunk.exe size=%llu SHA-256 mismatch: %s; supported SHA-256 %s (Steam depot 323195). %s (depot 323191) is not supported.",
+                 (unsigned long long)total,hex,FP_ORIGINAL_EXE_SHA256,total==48589312?"This file, the other Steam variant":"The other Steam variant");
+        goto done;}
     log_text("FROSTPUNK_PE_SHA256_VERIFIED " FP_ORIGINAL_EXE_SHA256);ok=1;
 done:
     if(env){if((*env)->ExceptionCheck(env))(*env)->ExceptionClear(env);if(result)(*env)->DeleteLocalRef(env,result);if(buffer)(*env)->DeleteLocalRef(env,buffer);if(digest)(*env)->DeleteLocalRef(env,digest);if(algorithm)(*env)->DeleteLocalRef(env,algorithm);if(cls)(*env)->DeleteLocalRef(env,cls);}
     if(attached)(*vm)->DetachCurrentThread(vm);if(file)fclose(file);if(!ok&&!error[0])snprintf(error,error_size,"Game executable SHA-256 verification failed");return ok;
 }
+/* '?' before the sizes marks a file that nothing opens at run time: a different or missing copy is only logged.
+ * Another size of Frostpunk.exe ends the check: verify_game_executable then refuses the file with its full hash, which
+ * says more than the next data file of that other Steam variant would. */
 static int game_inputs_check_text(app_context *c,int root,char *text) {
     char *line=text;unsigned count=0;int ok=1;
     while(*line&&ok){char *end=strchr(line,'\n');if(end)*end=0;char *tab=strchr(line,'\t');
         size_t length=strlen(line);if(length&&line[length-1]=='\r')line[length-1]=0;
-        if(!tab){ok=0;break;}*tab++=0;struct stat info;
+        if(!tab){ok=0;break;}*tab++=0;struct stat info;int optional=*line=='?';if(optional)++line;
         if(!*line||!*tab||strchr(tab,'/')||strchr(tab,'\\')||strchr(tab,':')||!strcmp(tab,".")||!strcmp(tab,"..")){ok=0;break;}
-        if((!fp_data_stat(tab,&info)&&fstatat(root,tab,&info,AT_SYMLINK_NOFOLLOW))||!S_ISREG(info.st_mode)){snprintf(c->error,sizeof(c->error),"Missing game input: %s",tab);ok=0;break;}
+        if((!fp_data_stat(tab,&info)&&fstatat(root,tab,&info,AT_SYMLINK_NOFOLLOW))||!S_ISREG(info.st_mode)){
+            if(!optional){snprintf(c->error,sizeof(c->error),"Missing game input: %s",tab);ok=0;break;}
+            info.st_size=-1;
+        }
         int size_ok=0;
         if(!strcmp(line,"*")&&!strcmp(tab,"textures-s3.dat"))size_ok=info.st_size>0; /* TextureBackend validates original/converted entry spans. */
         else for(char *value=line;;){char *parsed=NULL;errno=0;
@@ -756,7 +836,10 @@ static int game_inputs_check_text(app_context *c,int root,char *text) {
             if(!*parsed)break;value=parsed+1;
         }
         if(!ok)break;
-        if(!size_ok&&(strcmp(tab,"GfxConfig.ini")||info.st_size<=0)){snprintf(c->error,sizeof(c->error),"Incorrect game input size: %s\nGame directory: %s",tab,c->game);ok=0;break;}
+        if(!size_ok&&(optional||!strcmp(tab,"Frostpunk.exe"))){char note[192];
+            snprintf(note,sizeof(note),"FROSTPUNK_%s_INPUT %.64s size=%lld expected=%.40s",optional?"OPTIONAL":"UNSUPPORTED",tab,(long long)info.st_size,line);log_text(note);
+            if(!optional){++count;break;}}
+        else if(!size_ok&&(strcmp(tab,"GfxConfig.ini")||info.st_size<=0)){snprintf(c->error,sizeof(c->error),"Incorrect game input size: %s\nGame directory: %s",tab,c->game);ok=0;break;}
         ++count;if(!end)break;line=end+1;
     }
     if(!ok||!count){if(!c->error[0])snprintf(c->error,sizeof(c->error),"Invalid game input manifest");return 0;}return 1;
@@ -908,8 +991,23 @@ static void apply_debug_environment(void) {
         char message[160];snprintf(message,sizeof(message),"FROSTPUNK_DEBUG_ENV %s=%s",item,eq+1);log_text(message);
     }
 }
+/* The launcher's "Vulkan (RADV)" row (Samsung Xclipse). The player imported this driver and chose the row, so a
+ * failure is that renderer's failure: the system driver is not opened behind the player's back. */
+static PFN_vkGetInstanceProcAddr open_radv(app_context *c,char *error,size_t error_size) {
+    char cache[PATH_MAX],reason[256]={0};
+    setenv("FROSTPUNK_VULKAN_DRIVER_REQUESTED","radv",1);
+    if(snprintf(cache,sizeof(cache),"%s/mesa-radv-cache",c->private_path)<(int)sizeof(cache)&&
+       (!mkdir(cache,0700)||errno==EEXIST))setenv("MESA_SHADER_CACHE_DIR",cache,0);
+    setenv("RADV_DEBUG","startup",0);setenv("MESA_LOG","file,android",0);setenv("MESA_LOG_LEVEL","info",0);
+    PFN_vkGetInstanceProcAddr get=frostpunk_gpu_open_radv(c->libraries,reason,sizeof(reason));
+    setenv("FROSTPUNK_VULKAN_DRIVER",get?"radv":"none",1);
+    if(get)log_text("FROSTPUNK_VULKAN_DRIVER active=radv requested=radv");
+    else snprintf(error,error_size,"RADV: %s",reason);
+    return get;
+}
 static PFN_vkGetInstanceProcAddr open_vulkan(app_context *c,char *error,size_t error_size) {
     const char *renderer=getenv("PORT_RENDERER");
+    if(renderer&&!strcmp(renderer,"vulkan-radv"))return open_radv(c,error,error_size);
     if(renderer&&(!strcmp(renderer,"vulkan-panvk")||!strcmp(renderer,"native_vulkan_panvk")||!strcmp(renderer,"dxvk_panvk"))){
         setenv("FROSTPUNK_VULKAN_DRIVER_REQUESTED","panvk",1);
         char cache[PATH_MAX], product[PROP_VALUE_MAX]={0};
@@ -1095,6 +1193,7 @@ static int open_native_log(const char *path) {
 void android_main(struct android_app *app) {
     app_context *c=calloc(1,sizeof(*c));if(!c)return;c->app=app;c->x=c->y=0.2f;
     pthread_mutex_init(&c->mutex,NULL);pthread_condattr_t attr;pthread_condattr_init(&attr);pthread_condattr_setclock(&attr,CLOCK_MONOTONIC);pthread_cond_init(&c->changed,&attr);pthread_condattr_destroy(&attr);
+    window_vm=c->app->activity->vm;atomic_store(&window_context,c);
     pthread_mutex_lock(&current_mutex);current=c;pthread_mutex_unlock(&current_mutex);
     snprintf(c->private_path,sizeof(c->private_path),"%s",app->activity->internalDataPath);
     snprintf(c->profile,sizeof(c->profile),"%s/profile",c->private_path);mkdir(c->profile,0700);
@@ -1139,6 +1238,6 @@ void android_main(struct android_app *app) {
     stop_game_worker(c);
 #endif
     stop_probe(c);set_window(c,NULL);report(c);
-    pthread_mutex_lock(&current_mutex);current=NULL;pthread_mutex_unlock(&current_mutex);
+    pthread_mutex_lock(&current_mutex);current=NULL;pthread_mutex_unlock(&current_mutex);atomic_store(&window_context,NULL);
     pthread_mutex_destroy(&c->mutex);pthread_cond_destroy(&c->changed);free(c);
 }

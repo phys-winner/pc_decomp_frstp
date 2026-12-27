@@ -46,7 +46,8 @@ Stage engine_stage(VkShaderStageFlagBits s) {
 std::string cache_path() {
     if (gpu.caps.compat) return std::string(host->files_dir) + "/rdvk-compat-pipeline-cache.bin";
     return std::string(host->files_dir) +
-        (gpu.caps.driver_id == VK_DRIVER_ID_MESA_PANVK ? "/rdvk-panvk-pipeline-cache.bin" : "/rdvk-pipeline-cache.bin");
+        (gpu.caps.driver_id == VK_DRIVER_ID_MESA_PANVK ? "/rdvk-panvk-pipeline-cache.bin" :
+         gpu.caps.driver_id == VK_DRIVER_ID_MESA_RADV ? "/rdvk-radv-pipeline-cache.bin" : "/rdvk-pipeline-cache.bin");
 }
 }  // namespace
 

@@ -2,6 +2,7 @@
 #include "port_adpf.h"
 #define _GNU_SOURCE
 #include "port_settings.h"
+#include "frame_idle.h"
 #include <errno.h>
 #include <limits.h>
 #include <pthread.h>
@@ -19,9 +20,14 @@ static pthread_mutex_t save_mutex = PTHREAD_MUTEX_INITIALIZER;
 static _Atomic uint32_t output_scale = 50, mobile_effects = 1;
 static _Atomic uint32_t switch_graphics = 1;
 static _Atomic uint32_t object_highlight = 1, ui_scale = 200, debug_menu = 0;
-static _Atomic uint32_t upscaler = 0;
+static _Atomic uint32_t upscaler = 3; /* SGSR 1; a saved choice wins */
 static _Atomic uint32_t switch_ui = 1, switch_ui_active;
-static _Atomic uint32_t frame_limit,display_limit=60;
+/* 0 = Auto, the display's maximum: a 120-165 Hz phone then draws even the menu at that rate, at about twice
+ * the power of 60 FPS. A new profile starts at 60, an older one without a saved limit keeps Auto.
+ * The stored value may exceed the present display's maximum; only the limit in use is clamped to it. */
+#define DEFAULT_FRAME_LIMIT 60u
+#define DISPLAY_RATE_MAX 1000u
+static _Atomic uint32_t frame_limit=DEFAULT_FRAME_LIMIT,display_limit=60;
 static _Atomic uint32_t model_detail = 5;
 /* 0 until port-settings.txt contains building_quality. The menu still shows the step that matches
  * the meshes already in use, so the row is not a second hidden default. */
@@ -30,6 +36,8 @@ static _Atomic uint32_t building_quality = 0;
 static int free_building_chosen;
 static _Atomic uint32_t free_building = 1;
 static _Atomic uint32_t tessellation = 1, tessellation_pending;
+static _Atomic uint32_t pause_low_fps;
+static _Atomic uint32_t pause_city_reuse = 1;
 static _Atomic uint32_t output_native_w, output_native_h;
 static uint32_t frame_rates[FP_MAX_FRAME_LIMITS]={30,60},frame_rate_count=2;
 static pthread_mutex_t rates_mutex=PTHREAD_MUTEX_INITIALIZER;
@@ -40,7 +48,7 @@ uint32_t fp_port_frame_rates(uint32_t rates[FP_MAX_FRAME_LIMITS]){
     memcpy(rates,frame_rates,count*sizeof(uint32_t));pthread_mutex_unlock(&rates_mutex);return count;
 }
 static int valid_frame_rate(uint32_t value){
-    if(!value)return 1;
+    if(!value||(value>=FP_FRAME_LIMIT_MIN&&value<=atomic_load(&display_limit)))return 1;
     for(uint32_t i=0;i<frame_rate_count;++i)if(frame_rates[i]==value)return 1;
     return 0;
 }
@@ -51,16 +59,27 @@ static int set_frame_rate(uint32_t value){
     pthread_mutex_unlock(&rates_mutex);
     return valid;
 }
+/* From the file: a limit chosen on a faster display is kept, so that it comes back together with that display. */
+static void load_frame_rate(uint32_t value){
+    if(value>=FP_FRAME_LIMIT_MIN&&value<=DISPLAY_RATE_MAX)atomic_store(&frame_limit,value);
+    else set_frame_rate(value);
+}
+/* The limit in use on this display; 0 = Auto. */
+static uint32_t shown_frame_limit(void){
+    uint32_t limit=atomic_load(&frame_limit),maximum=atomic_load(&display_limit);return limit>maximum?maximum:limit;
+}
 static int compare_frame_rates(const void *a,const void *b){
     return (int)*(const uint32_t*)a-(int)*(const uint32_t*)b;
 }
 void fp_port_frame_rates_configure(const uint32_t *rates,uint32_t count){
-    if(!rates||!count||count>FP_MAX_FRAME_LIMITS/2)return;
-    for(uint32_t i=0;i<count;++i)if(!rates[i]||rates[i]>1000||(i&&rates[i]<=rates[i-1]))return;
+    if(!rates||!count||count>FP_MAX_FRAME_LIMITS/3)return;
+    for(uint32_t i=0;i<count;++i)if(!rates[i]||rates[i]>DISPLAY_RATE_MAX||(i&&rates[i]<=rates[i-1]))return;
     uint32_t limits[FP_MAX_FRAME_LIMITS],length=0;
     for(uint32_t i=0;i<count;++i){
         limits[length++]=rates[i];
         if(rates[i]>1)limits[length++]=rates[i]/2;
+        uint32_t third=(rates[i]+1)/3; /* nearest */
+        if(third>=FP_FRAME_LIMIT_MIN)limits[length++]=third;
     }
     qsort(limits,length,sizeof(limits[0]),compare_frame_rates);
     pthread_mutex_lock(&rates_mutex);
@@ -68,16 +87,56 @@ void fp_port_frame_rates_configure(const uint32_t *rates,uint32_t count){
     for(uint32_t i=0;i<length;++i)
         if(!i||limits[i]!=limits[i-1])frame_rates[frame_rate_count++]=limits[i];
     atomic_store(&display_limit,rates[count-1]);
-    if(!valid_frame_rate(atomic_load(&frame_limit)))atomic_store(&frame_limit,0);
     pthread_mutex_unlock(&rates_mutex);
 }
+void fp_port_frame_limit_range(uint32_t *minimum,uint32_t *maximum){
+    *maximum=atomic_load(&display_limit);
+    *minimum=*maximum<FP_FRAME_LIMIT_MIN?*maximum:FP_FRAME_LIMIT_MIN;
+}
+/* 0 no dialog, 1 open, 2 cancelled, 3 confirmed. */
+static _Atomic uint32_t frame_limit_dialog;
+void fp_port_frame_limit_opened(void){atomic_store(&frame_limit_dialog,1);}
+int fp_port_frame_limit_answered(int *confirmed){
+    uint32_t state=atomic_load(&frame_limit_dialog);
+    if(state<2||!atomic_compare_exchange_strong(&frame_limit_dialog,&state,0))return 0;
+    *confirmed=state==3;return 1;
+}
+__attribute__((visibility("default"))) void frostpunk_frame_limit_answer(uint32_t value){
+    if(atomic_load(&frame_limit_dialog)!=1)return;
+    if(value)fp_port_setting_set(FP_SETTING_FRAME_LIMIT,value);
+    atomic_store(&frame_limit_dialog,value&&atomic_load(&frame_limit)==value?3:2);
+}
 __attribute__((visibility("default"))) uint32_t frostpunk_android_frame_limit(void){
-    uint32_t limit=atomic_load(&frame_limit);return limit?limit:atomic_load(&display_limit);
+    uint32_t limit=shown_frame_limit();return limit?limit:atomic_load(&display_limit);
 }
 /* debug.fp.set=ID=VALUE applies one port row from the render thread. Empty does nothing.
  * Output resolution and mobile post-processing also need the graphics transaction, which the
  * runtime hook performs; every other row is complete in fp_port_setting_set. */
 extern void fp_port_debug_apply(void) __attribute__((weak));
+extern unsigned fp_mobile_picture_still(void) __attribute__((weak));
+static _Atomic uint64_t frame_activity_ns;
+static _Atomic uint64_t frame_idle_ns; /* the idle interval in force, 0: full rate */
+static uint64_t frame_clock_ns(void){
+    struct timespec now;return clock_gettime(CLOCK_MONOTONIC,&now)?0:(uint64_t)now.tv_sec*UINT64_C(1000000000)+(uint64_t)now.tv_nsec;
+}
+/* Input of any kind (any thread): the next interval already has the full rate again. */
+void fp_frame_activity(void){atomic_store_explicit(&frame_activity_ns,frame_clock_ns(),memory_order_relaxed);}
+_Atomic uint32_t fp_frame_idle_off; /* debug.fp.frame_idle=0, live: for measurements */
+/* Row 35 or the property: every picture at the limit, exactly as without an idle rate. */
+static int frame_idle_allowed(void){
+    return atomic_load_explicit(&pause_low_fps,memory_order_relaxed)&&!atomic_load_explicit(&fp_frame_idle_off,memory_order_relaxed);
+}
+__attribute__((visibility("default"))) int fp_pause_city_reuse(void){return (int)atomic_load_explicit(&pause_city_reuse,memory_order_relaxed);}
+static uint64_t frame_interval(uint32_t hz,uint64_t now){
+    if(!frame_idle_allowed()||!fp_mobile_picture_still)return fp_rate_interval_ns(hz);
+    if(!fp_mobile_picture_still())atomic_store_explicit(&frame_activity_ns,now,memory_order_relaxed);
+    return fp_frame_interval_ns(hz,now,atomic_load_explicit(&frame_activity_ns,memory_order_relaxed));
+}
+/* The rate the pacer holds right now: the limit, or the idle rate. */
+__attribute__((visibility("default"))) uint32_t frostpunk_android_frame_target(void){
+    uint64_t idle=atomic_load_explicit(&frame_idle_ns,memory_order_relaxed);
+    return idle?(uint32_t)((UINT64_C(1000000000)+idle/2)/idle):frostpunk_android_frame_limit();
+}
 void frostpunk_android_frame_pace(void){
     static _Thread_local uint64_t deadline;
     static _Thread_local uint32_t previous;
@@ -86,12 +145,21 @@ void frostpunk_android_frame_pace(void){
     int saved_errno=errno;uint32_t hz=frostpunk_android_frame_limit();struct timespec now;
     if(clock_gettime(CLOCK_MONOTONIC,&now)){errno=saved_errno;return;}
     uint64_t ns=(uint64_t)now.tv_sec*UINT64_C(1000000000)+(uint64_t)now.tv_nsec;
-    uint64_t interval=(UINT64_C(1000000000)+hz-1)/hz;
-    if(hz!=previous||!deadline||ns>deadline+interval)deadline=ns;
-    else{
-        deadline+=interval;struct timespec target={.tv_sec=(time_t)(deadline/UINT64_C(1000000000)),.tv_nsec=(long)(deadline%UINT64_C(1000000000))};
+    uint64_t interval=fp_rate_interval_ns(hz),frame=frame_interval(hz,ns),idle=frame>interval?frame:0;
+    /* Absolute deadlines hold the average of any limit, also one that divides no refresh rate.  A frame up
+     * to one interval late is made up for by the next ones; after a longer stall the schedule restarts. */
+    if(atomic_load_explicit(&frame_idle_ns,memory_order_relaxed)!=idle)
+        fprintf(stderr,"FP_FRAME_IDLE rate=%u limit=%u\n",(unsigned)((UINT64_C(1000000000)+frame/2)/frame),hz);
+    atomic_store_explicit(&frame_idle_ns,idle,memory_order_relaxed);
+    if(hz!=previous||!deadline||ns>deadline+frame+interval)deadline=ns;
+    /* An idle frame waits one interval of the limit at a time: input ends the wait at the next one. */
+    else for(uint64_t end=deadline+frame;deadline<end;){
+        deadline=end-deadline>interval?deadline+interval:end;
+        if(deadline<=ns)continue;
+        struct timespec target={.tv_sec=(time_t)(deadline/UINT64_C(1000000000)),.tv_nsec=(long)(deadline%UINT64_C(1000000000))};
         int status;do{status=clock_nanosleep(CLOCK_MONOTONIC,TIMER_ABSTIME,&target,NULL);}while(status==EINTR);
-        if(status)deadline=0;
+        if(status){deadline=0;break;}
+        if(deadline<end&&frame_interval(hz,frame_clock_ns())==interval)break;
     }
     previous=hz;errno=saved_errno;
 }
@@ -206,10 +274,31 @@ static void apply_memory_mode(void) {
 #endif
 }
 
+/* The game's own settings file. The engine creates it during its first run, later than this check, and
+ * the port never writes it; a profile moved from an older installation brings its own
+ * (fp_graphics_first_run_defaults uses the same sign). */
+static int new_profile(const char *directory) {
+    char path[PATH_MAX];
+    int size = snprintf(path, sizeof(path), "%s/AppData/11bitstudios/Frostpunk/config.bin", directory);
+    return size > 0 && (size_t)size < sizeof(path) && access(path, F_OK) && errno == ENOENT;
+}
+/* Stored at once: at the next start the profile is no longer new. Only this line, so that the other rows
+ * keep following their defaults. */
+static void save_default_frame_limit(void) {
+    FILE *file = fopen(settings_path, "wxe");
+    int ok = file && fprintf(file, "frame_limit=%u\n", DEFAULT_FRAME_LIMIT) > 0;
+    if (file && fclose(file)) ok = 0;
+    if (ok) return;
+    fprintf(stderr, "FP_PORT_SETTINGS save_failed errno=%d\n", errno);
+    if (file) unlink(settings_path);
+}
+
 void fp_port_settings_load(const char *directory) {
     const char *driver = getenv("FROSTPUNK_VULKAN_DRIVER");
-    atomic_store(&tessellation, !driver || (strcmp(driver,"panvk") && strcmp(driver,"turnip")));
+    atomic_store(&tessellation, !driver || (strcmp(driver,"panvk") && strcmp(driver,"turnip") && strcmp(driver,"radv")));
     atomic_store(&tessellation_pending, 0);
+    atomic_store(&pause_low_fps, 0);
+    atomic_store(&pause_city_reuse, 1);
     atomic_store(&debug_menu, 0);
     const char *graphics = getenv("PORT_OPTION_SWITCH_GRAPHICS");
     atomic_store(&switch_graphics, !graphics || strcmp(graphics, "0"));
@@ -226,7 +315,13 @@ void fp_port_settings_load(const char *directory) {
     int size = directory ? snprintf(settings_path, sizeof(settings_path), "%s/port-settings.txt", directory) : -1;
     if (size < 0 || (size_t)size >= sizeof(settings_path)) { settings_path[0] = 0; apply_memory_mode(); apply_meshes(); return; }
     FILE *file = fopen(settings_path, "re");
-    if (!file) { apply_memory_mode(); apply_meshes(); return; }
+    if (!file) {
+        int fresh = errno == ENOENT && new_profile(directory);
+        atomic_store(&frame_limit, fresh ? DEFAULT_FRAME_LIMIT : 0);
+        if (fresh) save_default_frame_limit();
+        apply_memory_mode(); apply_meshes(); return;
+    }
+    atomic_store(&frame_limit, 0); /* a file without the line is older than the default */
     char line[128];
     unsigned value;
     while (fgets(line, sizeof(line), file)) {
@@ -235,10 +330,13 @@ void fp_port_settings_load(const char *directory) {
         else if (sscanf(line, "object_highlight=%u", &value) == 1 && value <= 1) atomic_store(&object_highlight, value);
         else if (sscanf(line, "ui_scale=%u", &value) == 1 && value >= 100 && value <= 200 && value % 10 == 0) atomic_store(&ui_scale, value);
         else if (sscanf(line, "debug_menu=%u", &value) == 1 && value <= 1) atomic_store(&debug_menu, value);
-        else if (sscanf(line, "upscaler=%u", &value) == 1 && value <= 2) atomic_store(&upscaler, value);
-        else if (sscanf(line, "frame_limit=%u", &value) == 1) set_frame_rate(value);
+        else if (sscanf(line, "upscaler=%u", &value) == 1 && value <= 3) atomic_store(&upscaler, value);
+        else if (sscanf(line, "frame_limit=%u", &value) == 1) load_frame_rate(value);
         else if (sscanf(line, "switch_interface=%u", &value) == 1 && value <= 1) atomic_store(&switch_ui, value);
         else if (sscanf(line, "tessellation=%u", &value) == 1 && value <= 1) atomic_store(&tessellation, value);
+        /* "pause_optimization" of two test builds had the other default and is not read. */
+        else if (sscanf(line, "pause_low_fps=%u", &value) == 1 && value <= 1) atomic_store(&pause_low_fps, value);
+        else if (sscanf(line, "pause_city_reuse=%u", &value) == 1 && value <= 1) atomic_store(&pause_city_reuse, value);
         else if (sscanf(line, "model_detail=%u", &value) == 1 && value <= 5) atomic_store(&model_detail, value);
         else if (sscanf(line, "building_quality=%u", &value) == 1 && value <= 4) {
             atomic_store(&building_quality, value);
@@ -274,7 +372,8 @@ static void save(void) {
             ok = fprintf(file, "building_quality=%u\n", (unsigned)atomic_load(&building_quality)) > 0;
         if (ok && free_building_chosen)
             ok = fprintf(file, "free_building=%u\n", (unsigned)atomic_load(&free_building)) > 0;
-        if (ok) ok = fprintf(file, "tessellation=%u\n", (unsigned)atomic_load(&tessellation)) > 0;
+        if (ok) ok = fprintf(file, "tessellation=%u\npause_low_fps=%u\npause_city_reuse=%u\n", (unsigned)atomic_load(&tessellation),
+                             (unsigned)atomic_load(&pause_low_fps), (unsigned)atomic_load(&pause_city_reuse)) > 0;
         ok = fflush(file) == 0 && ok;
         ok = fsync(fileno(file)) == 0 && ok;
         ok = fclose(file) == 0 && ok;
@@ -293,12 +392,14 @@ uint32_t fp_port_setting_get(uint32_t id) {
     if (id == FP_SETTING_UI_SCALE) return atomic_load(&ui_scale);
     if (id == FP_SETTING_DEBUG_MENU) return atomic_load(&debug_menu);
     if (id == FP_SETTING_UPSCALER) return atomic_load(&upscaler);
-    if (id == FP_SETTING_FRAME_LIMIT) return atomic_load(&frame_limit);
+    if (id == FP_SETTING_FRAME_LIMIT) return shown_frame_limit();
     if (id == FP_SETTING_SWITCH_UI) return atomic_load(&switch_ui);
     if (id == FP_SETTING_MODEL_DETAIL) return atomic_load(&model_detail);
     if (id == FP_SETTING_BUILDING_MODELS) return building_quality_shown();
     if (id == FP_SETTING_FREE_BUILDING) return atomic_load(&free_building);
     if (id == FP_SETTING_TESSELLATION) return atomic_load(&tessellation);
+    if (id == FP_SETTING_PAUSE_LOW_FPS) return atomic_load(&pause_low_fps);
+    if (id == FP_SETTING_PAUSE_CITY_REUSE) return atomic_load(&pause_city_reuse);
     return 0;
 }
 
@@ -340,7 +441,9 @@ void fp_port_setting_set(uint32_t id, uint32_t value) {
     }
     /* The translated setter opens help with the game's active localization. */
     else if (id == FP_SETTING_GESTURE_HELP && value <= 1) return;
-    else if (id == FP_SETTING_UPSCALER && value <= 2) atomic_store(&upscaler, value);
+    else if (id == FP_SETTING_UPSCALER && value <= 3) atomic_store(&upscaler, value);
+    else if (id == FP_SETTING_PAUSE_LOW_FPS && value <= 1) atomic_store(&pause_low_fps, value);
+    else if (id == FP_SETTING_PAUSE_CITY_REUSE && value <= 1) atomic_store(&pause_city_reuse, value);
     else if (id == FP_SETTING_SWITCH_UI && value <= 1) atomic_store(&switch_ui, value);
     else if (id == FP_SETTING_FRAME_LIMIT && set_frame_rate(value)){
         if(frostpunk_android_request_frame_rate)frostpunk_android_request_frame_rate(frostpunk_android_frame_limit());

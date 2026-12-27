@@ -15,12 +15,12 @@
       "index": "port-ui.common.idx",
       "output": {
         ".dat": {
-          "bytes": 600387217,
-          "sha256": "f745e3b44f866bcbe1e8c39c465fa7521887a32d54c1b45760b175c612cc9401"
+          "bytes": 600387251,
+          "sha256": "52f234d6c360b2000cb40906559fed672f9570d22f59fc3e3ffa8208b9422962"
         },
         ".idx": {
           "bytes": 207651,
-          "sha256": "d44ac82447b08f7648c1972ecbfccfe6ffb1b96984e3106c0469383fd339f14f"
+          "sha256": "44ea677d3fa0bb91cb770f2fc485725cc16b06cc340161f85f006613c1e786f3"
         }
       },
       "replaced_entries": 1,
@@ -41,12 +41,12 @@
       "index": "port-ui.localizations.idx",
       "output": {
         ".dat": {
-          "bytes": 18696110,
-          "sha256": "b059ec8f06c1cf5a9274faad9465bca24b4a5dae10dd4a344d8d6cdeb53b33df"
+          "bytes": 18697094,
+          "sha256": "6ed9d5e96525606328ae43558cefac796b1cd1bee04b1b63270c14273396f2f3"
         },
         ".idx": {
           "bytes": 591,
-          "sha256": "959274ec852da275d34fc80637e25da10a42b35ce5797ffde4d15a8d1bd18553"
+          "sha256": "aa538460ab8bf025515aa37e519f3a165fd70ee4bac1618f6efa77847345cb8b"
         }
       },
       "replaced_entries": 14,
@@ -57,20 +57,20 @@
   "original_exe_sha256": "45d6a087515fab5e5fc55e673699b04f4d207da09958fd274ffe7467d5a09bdc",
   "payloads": {
     "port-ui.common.append": {
-      "bytes": 1169,
-      "sha256": "c5c61d924de60eda48bc861700c9cd795c5fb3b7cbbefe4a664df16b330d31f1"
+      "bytes": 1203,
+      "sha256": "8b141832e2db2a498d1ef7d908b73578ea3e79455c68d8ae03a4090d4bbba04d"
     },
     "port-ui.common.idx": {
       "bytes": 207651,
-      "sha256": "d44ac82447b08f7648c1972ecbfccfe6ffb1b96984e3106c0469383fd339f14f"
+      "sha256": "44ea677d3fa0bb91cb770f2fc485725cc16b06cc340161f85f006613c1e786f3"
     },
     "port-ui.localizations.append": {
-      "bytes": 9008074,
-      "sha256": "0b471b2603648f6284c179d710e2a7095a550620d636539461fe27eeec183072"
+      "bytes": 9009058,
+      "sha256": "7d3cf83df0912cbd6657788f8ef4e376f80fda14c0adfabff30018ce6c0ddac9"
     },
     "port-ui.localizations.idx": {
       "bytes": 591,
-      "sha256": "959274ec852da275d34fc80637e25da10a42b35ce5797ffde4d15a8d1bd18553"
+      "sha256": "aa538460ab8bf025515aa37e519f3a165fd70ee4bac1618f6efa77847345cb8b"
     }
   },
   "schema": 1

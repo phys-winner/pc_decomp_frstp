@@ -20,6 +20,7 @@ public final class TouchControls {
     static final int MAP_NEXT=1<<27,ZOOM_LIMIT=1<<7;
     void recenter(){}
     static final class Log {static int i(String tag,String text){return 0;}}
+    void stopRumble(){}
 
     static final int SWITCH_MENU=1<<25;
     int buttons, clicks, haptics, context = 1, resets, timeSpeed=1, timeBase, scenarios,switchCloses;
@@ -27,7 +28,7 @@ public final class TouchControls {
     float cursorX = 640, cursorY = 400, timeX,timeY,timeOrigin,wheelZoom;
     boolean timeVisible,placementCursor;
     boolean hasFrame;
-    boolean speedHintSeen;
+    boolean speedHintSeen,stylusDown;
     static String controlsDescription="";
     final Preferences preferences=new Preferences();
     static class Preferences {
@@ -54,6 +55,11 @@ public final class TouchControls {
     final List<Integer> settingDirections=new ArrayList<>();
     long nativeClickToken(){return 1;}
     boolean nativeClickReady(long token){return clickReady;}
+    boolean nativeTapValid(float x,float y){return true;}
+    long nativeTapTarget(float x,float y,int width,int height){
+        if(consumeTap)return -1L;
+        return remapTap?((long)Float.floatToRawIntBits(.8f)<<32)|(Float.floatToRawIntBits(.5f)&0xffffffffL):0;
+    }
     void showKeyboard(){keyboardVisible=true;}
     boolean hideKeyboard(){boolean visible=keyboardVisible;keyboardVisible=false;return visible;}
     void stopGamepad(){}
@@ -237,7 +243,7 @@ public final class TouchControls {
         context=2;one(0,1,100,100);two(5,1,1,100,100,2,150,100);advance(500);assert developer.shows==0;cancel();clear();developer.hit=false;
         context=2|(1<<16);clickReady=false;one(0,7,300,200);advance(500);one(1,7,300,200);advance(500);assert !has(1);
         clickReady=true;advance(16);assert buttons==1;clickReady=false;advance(500);assert buttons==1;
-        clickReady=true;advance(32);assert buttons==0&&cursorX==0&&cursorY==799&&queue.isEmpty();clear();
+        clickReady=true;advance(32);assert buttons==0&&cursorX==640&&cursorY==400&&queue.isEmpty();clear();
         context=2|(1<<17)|(1<<20);one(0,7,300,400);one(2,7,250,400);one(1,7,250,400);advance(200);
         assert clicks==1&&cursorX==960&&cursorY==400&&!has(2);clear();
         context=2|(1<<17)|(1<<20);one(0,7,300,400);one(2,7,350,400);one(1,7,350,400);advance(200);
@@ -268,9 +274,9 @@ public final class TouchControls {
         one(0,7,900,780);advance(650);one(2,7,1152,780);advance(1000);assert settingIndex==3;
         one(2,7,984,780);one(1,7,984,780);advance(1000);assert settingIndex==1&&buttons==0;clear();
         // A real passive indicator on just one contact; test both contact orders.
-        mixedContacts=true;pair();assert cursorX==0&&cursorY==799;
+        mixedContacts=true;pair();assert cursorX==640&&cursorY==400;
         two(2,0,7,350,350,19,850,450);assert !cameraEvents.isEmpty()&&!has(1);end();clear();
-        mixedContacts=true;one(0,7,800,400);two(5,1,7,800,400,19,400,400);assert cursorX==0&&cursorY==799;
+        mixedContacts=true;one(0,7,800,400);two(5,1,7,800,400,19,400,400);assert cursorX==640&&cursorY==400;
         two(2,0,7,850,450,19,350,350);assert !cameraEvents.isEmpty()&&!has(1);end();clear();
         mixedContacts=true;secondContact=3;pair();two(2,0,7,350,350,19,850,450);assert cameraEvents.isEmpty();end();clear();
         mixedContacts=true;secondContact=3|(1<<19)|64;pair();two(2,0,7,350,350,19,850,450);assert cameraEvents.isEmpty();end();clear();

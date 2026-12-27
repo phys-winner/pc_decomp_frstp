@@ -20,6 +20,7 @@ public final class MainActivity extends NativeActivity {
     private TouchControls controls;
     private android.app.AlertDialog gestureHelp;
     private android.app.AlertDialog tessellationWarning;
+    private FrameLimitDialog frameLimit;
     private android.app.AlertDialog startupFailure;
     private String startupError;
     private volatile java.io.File activeProfile;
@@ -95,6 +96,7 @@ public final class MainActivity extends NativeActivity {
     }
     @Override protected void onDestroy() {
         if(tessellationWarning!=null)tessellationWarning.dismiss();
+        if(frameLimit!=null)frameLimit.dismiss();
         if(startupFailure!=null)startupFailure.dismiss();
         if(gestureHelp!=null)gestureHelp.dismiss();
         if(controls!=null)controls.close();
@@ -134,6 +136,32 @@ public final class MainActivity extends NativeActivity {
         if(display==null)display=getWindowManager().getDefaultDisplay();
         return frameRates(display.getMode(),display.getSupportedModes());
     }
+    /* The slowest mode that repeats every frame of the limit equally often and is reached without a black
+     * screen; 0 leaves the choice to the system, also when only the fastest mode fits. */
+    private static int panelMode(android.view.Display.Mode current,android.view.Display.Mode[] modes,int limit){
+        int best=0;float lowest=Float.MAX_VALUE,fastest=0;
+        for(android.view.Display.Mode mode:modes){
+            float rate=mode.getRefreshRate(),repeats=rate/limit;int times=Math.round(repeats);
+            if(mode.getPhysicalWidth()!=current.getPhysicalWidth()||mode.getPhysicalHeight()!=current.getPhysicalHeight())continue;
+            fastest=Math.max(fastest,rate);
+            if(rate<47||rate>=lowest||times<1||Math.abs(repeats-times)>.01f*times)continue;
+            boolean seamless=mode.getModeId()==current.getModeId();
+            for(float other:current.getAlternativeRefreshRates())seamless|=Math.abs(other-rate)<.01f;
+            if(seamless){lowest=rate;best=mode.getModeId();}
+        }
+        return lowest<fastest-1?best:0;
+    }
+    /* A frame-rate vote alone keeps some panels at their fastest scan (Pixel 10a: 60 FPS on 120 Hz). */
+    public void setPanelRate(int limit){
+        if(Build.VERSION.SDK_INT<31||limit<=0)return;
+        runOnUiThread(() -> {
+            android.view.Display display=isFinishing()||isDestroyed()?null:getDisplay();if(display==null)return;
+            int mode=panelMode(display.getMode(),display.getSupportedModes(),limit);
+            WindowManager.LayoutParams params=getWindow().getAttributes();
+            if(params.preferredDisplayModeId==mode)return;
+            params.preferredDisplayModeId=mode;getWindow().setAttributes(params);
+        });
+    }
     private static native void nativeTessellationAnswer(boolean confirmed);
     public void showTessellationWarning(String title,String body,String confirm,String cancel) {
         runOnUiThread(() -> {
@@ -147,6 +175,18 @@ public final class MainActivity extends NativeActivity {
                 nativeTessellationAnswer(false);tessellationWarning=null;developerClosed();
             });
             tessellationWarning.show();
+        });
+    }
+    private static native void nativeFrameLimitAnswer(int fps);
+    public void showFrameLimit(String title,String ok,String cancel,int minimum,int maximum,int current) {
+        runOnUiThread(() -> {
+            if(isFinishing()||isDestroyed()){nativeFrameLimitAnswer(0);return;}
+            if(frameLimit!=null)return;
+            if(controls!=null){controls.cancel();controls.hideKeyboard();}
+            frameLimit=new FrameLimitDialog(this,title,ok,cancel,minimum,maximum,current,fps -> {
+                nativeFrameLimitAnswer(fps);frameLimit=null;developerClosed();
+            });
+            frameLimit.show();
         });
     }
     public void showGestureHelp(String title,String body,String close) {
@@ -178,11 +218,12 @@ public final class MainActivity extends NativeActivity {
     }
     public void showNativeStatus(final String text) {
         if(text.startsWith("\u0005")) {
-            final String message=text.substring(1);
+            final String unsupported=com.frostpunk.staticrecomp.launcher.FrostpunkExe.startError(this,text);
+            final String message=unsupported!=null?unsupported:text.substring(1);
             runOnUiThread(() -> {
                 if(isFinishing()||isDestroyed()||message.equals(startupError))return;
                 startupError=message;
-                if(message.startsWith("PanVK: ")&&getIntent().getBooleanExtra("crash.watched",false)){
+                if((message.startsWith("PanVK: ")||message.startsWith("RADV: "))&&getIntent().getBooleanExtra("crash.watched",false)){
                     setResult(RESULT_CANCELED,new android.content.Intent().putExtra("crash.exitCode",78)
                         .putExtra("crash.startupError",message));
                     finish();
@@ -191,6 +232,7 @@ public final class MainActivity extends NativeActivity {
                 if(controls!=null)controls.failed();
                 if(status!=null){status.setText(message);status.setVisibility(View.VISIBLE);}
                 if(tessellationWarning!=null)tessellationWarning.dismiss();
+                if(frameLimit!=null)frameLimit.dismiss();
         if(startupFailure!=null)startupFailure.dismiss();
                 boolean russian=java.util.Locale.getDefault().getLanguage().equals("ru");
                 startupFailure=new android.app.AlertDialog.Builder(this)

@@ -69,6 +69,9 @@ int main(int argc,char **argv){
     }
     region_cache_self_test();
     uint64_t p=win64_alloc(128,1);require_region(p!=0,"allocation");
+    /* HLE heap blocks are checked by heap metadata, not the virtual-region index.
+     * Register this fixture range explicitly to exercise the region/cache path. */
+    win64_region_add(p,128,1);
     region_job job={0};pthread_t worker;require_region(!pthread_create(&worker,NULL,region_worker,&job),"thread");
     for(unsigned round=0;round<256;++round){
         ask(&job,p,128,1,1);win64_region_add(p+32,16,0);ask(&job,p+32,16,1,0);ask(&job,p+32,16,0,1);
@@ -77,7 +80,7 @@ int main(int argc,char **argv){
         protection_set(p+64,16,0,0x2000);ask(&job,p+64,16,-1,1);ask(&job,p+64,16,-2,0);
         protection_set(p+64,16,4,0x1000);ask(&job,p,128,1,1);
     }
-    ask(&job,p,16,1,1);win64_free(p);ask(&job,p,16,0,0);
+    ask(&job,p,16,1,1);win64_region_remove(p);win64_free(p);ask(&job,p,16,0,0);
     /* Same logical address is deliberately rebound RO, then RW, then removed.
      * No freed pointer is dereferenced; the authority is checked independently. */
     win64_region_add(p,128,0);ask(&job,p,128,1,0);ask(&job,p,128,0,1);win64_region_remove(p);

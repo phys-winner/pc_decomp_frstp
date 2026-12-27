@@ -21,11 +21,11 @@
 #define PHONE_A_U08 UINT64_C(0x400000)
 #define PHONE_A_U11 UINT64_C(0x800000)
 #define PHONE_A_U12 UINT64_C(0x2000000)
-#define PHONE_A_U15 UINT64_C(0x4000000)
+/* 0x04000000 retired: keep the original building efficiency gauge and label. */
 #define PHONE_A_U19 UINT64_C(0x8000000)
 #define PHONE_A_U20 UINT64_C(0x10000000)
 #define PHONE_A_U21 UINT64_C(0x80000000)
-#define PHONE_A_U24 UINT64_C(0x100000000)
+/* 0x100000000 retired: nonmodal newsflashes no longer hide objectives. */
 #define PHONE_A_U28 UINT64_C(0x200000000)
 #define PHONE_A_U29 UINT64_C(0x400000000)
 /* UI200 construction tabs and two-line item captions (U17/U18). */
@@ -44,9 +44,13 @@
 #define PHONE_B_U16 UINT64_C(0x20000000000)
 #define PHONE_B_U22 UINT64_C(0x40000000000)
 #define PHONE_B_U25 UINT64_C(0x80000000000)
+/* The interface passes ask for the mask several times per widget, thousands of times a frame. While a pass runs, the value
+ * read at its start stays, so the clock is read once a pass and not once a question. */
+static unsigned phone_ui_held;
 static uint64_t phone_ui_disabled(void) {
     static uint64_t checked;
     static unsigned initialized;static uint64_t disabled;
+    if(phone_ui_held&&initialized)return disabled;
     uint64_t now=monotonic_ns();
     if(!initialized||now-checked>=UINT64_C(500000000)){
 #ifdef __ANDROID__

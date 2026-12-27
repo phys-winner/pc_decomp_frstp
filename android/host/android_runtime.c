@@ -1,3 +1,4 @@
+#include <stdatomic.h>
 #include "../app/host_api.h"
 #include "win64_window.h"
 #include "win64_display.h"
@@ -30,6 +31,9 @@ void fp_port_debug_apply(void) {
     static char seen[PROP_VALUE_MAX];
     char value[PROP_VALUE_MAX]={0};
     int saved=errno;
+    extern _Atomic uint32_t fp_frame_idle_off;
+    atomic_store_explicit(&fp_frame_idle_off,__system_property_get("debug.fp.frame_idle",value)>0&&value[0]=='0',memory_order_relaxed);
+    value[0]=0;
     if(__system_property_get("debug.fp.set",value)<=0){seen[0]=0;errno=saved;return;}
     if(!strcmp(seen,value)){errno=saved;return;}
     snprintf(seen,sizeof(seen),"%s",value);
@@ -80,7 +84,8 @@ __attribute__((visibility("default"))) int frostpunk_android_run(const Frostpunk
      * on each start on the Pixel 10a).  Keys already name device, driver and DXVK build, so one
      * folder serves every profile. */
     char pipeline_cache[PATH_MAX];const char *cache_path=host->profile_path;
-    const char *cache_dir=active_driver&&!strcmp(active_driver,"panvk")?"pipeline-cache-panvk":"pipeline-cache";
+    const char *cache_dir=active_driver&&!strcmp(active_driver,"panvk")?"pipeline-cache-panvk":
+        active_driver&&!strcmp(active_driver,"radv")?"pipeline-cache-radv":"pipeline-cache";
     if (host->private_path && host->private_path[0]=='/' &&
         snprintf(pipeline_cache,sizeof(pipeline_cache),"%s/%s",host->private_path,cache_dir)<(int)sizeof(pipeline_cache) &&
         (!mkdir(pipeline_cache,0700) || errno==EEXIST) && !chmod(pipeline_cache,0700)) cache_path=pipeline_cache;

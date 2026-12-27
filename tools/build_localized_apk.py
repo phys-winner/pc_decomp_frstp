@@ -126,7 +126,7 @@ def package_apk(base_apk, work, runtime):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('translations', type=Path, help='Directory containing cs/ and/or hu/ localizations.dat and .idx')
-    parser.add_argument('--base-apk', type=Path, default=fastbuild.ROOT / 'pub/Frostpunk.apk')
+    parser.add_argument('--base-apk', type=Path, required=True, help='Path to the release APK with a commit suffix')
     args = parser.parse_args()
     build = (fastbuild.ROOT / 'build').resolve()
     work = Path(mkdtemp(prefix='localized-frostpunk-', dir=build)).resolve()

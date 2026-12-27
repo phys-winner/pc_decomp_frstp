@@ -12,6 +12,7 @@
 #include "rdvk.h"
 #include "shaderlib_device.h"
 #include "compat_render.h"
+#include "compat_needs.h"
 #include "../texture_memory_defaults.h"
 #include "../load_memory_policy.h"
 #include <cstdio>
@@ -606,12 +607,20 @@ bool Gpu::init() {
          * DrawParameters; vulkanMemoryModel is declared by all shaders (mandatory in 1.3, checked anyway). */
         std::string lacking;
         auto need = [&](VkBool32 ok, const char* name) { if (!ok) { if (!lacking.empty()) lacking += ","; lacking += name; } };
-        need(caps.compat || f13.dynamicRendering, "dynamicRendering");
-        need(caps.compat || f13.synchronization2, "synchronization2");
-        need(f12.vulkanMemoryModel, "vulkanMemoryModel");
-        need(app.apiVersion >= VK_API_VERSION_1_2 || has_extension(extensions, "VK_KHR_vulkan_memory_model"), "VK_KHR_vulkan_memory_model");
-        need(f11.shaderDrawParameters, "shaderDrawParameters");
-        need(has_extension(extensions, "VK_KHR_swapchain"), "VK_KHR_swapchain");
+        if (caps.compat) {
+            /* The needs of the 1.1 profile are shared with the start gate and the launcher (android/gpu/compat_needs.h).
+             * The instance above has the surface extensions; the queue is checked below. */
+            const FpCompatFacts facts{loader, caps.api, 1, has_extension(extensions, "VK_KHR_swapchain"),
+                has_extension(extensions, "VK_KHR_vulkan_memory_model"), f12.vulkanMemoryModel != 0, f11.shaderDrawParameters != 0, 1};
+            char missing[256];
+            if (fp_compat_missing(&facts, missing, sizeof(missing))) lacking = missing;
+        } else {
+            need(f13.dynamicRendering, "dynamicRendering");
+            need(f13.synchronization2, "synchronization2");
+            need(f12.vulkanMemoryModel, "vulkanMemoryModel");
+            need(f11.shaderDrawParameters, "shaderDrawParameters");
+            need(has_extension(extensions, "VK_KHR_swapchain"), "VK_KHR_swapchain");
+        }
         if (!lacking.empty()) { log("RDVK_GPU missing required features: %s (%s)", lacking.c_str(), caps.name); return false; }
     }
 
@@ -716,6 +725,8 @@ bool Gpu::init() {
     }
     caps.rotated_present = !caps.compat && has_extension(extensions, VK_QCOM_ROTATED_COPY_COMMANDS_EXTENSION_NAME);
     if (caps.rotated_present) device_extensions.push_back(VK_QCOM_ROTATED_COPY_COMMANDS_EXTENSION_NAME);
+    for (const char* name : {"VK_KHR_load_store_op_none", "VK_EXT_load_store_op_none"})
+        if (!caps.compat && !caps.load_store_none && has_extension(extensions, name)) { device_extensions.push_back(name); caps.load_store_none = true; }
     void** chain = &w13.pNext;
     VkPhysicalDeviceRobustness2FeaturesEXT wr2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT};
     if (!caps.compat && has_extension(extensions, "VK_EXT_robustness2") && robust2.nullDescriptor) {

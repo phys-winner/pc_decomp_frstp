@@ -106,6 +106,40 @@
         }
     }
 
+    /** The driver slot of the "Vulkan (RADV)" row, on Samsung Xclipse only: this build carries no such driver. */
+    private void fpRadvControls(LinearLayout card, java.util.Map<String, String> report) {
+        Spec.Mode mode = FrostpunkRadv.mode(spec);
+        if (mode == null || !selected.renderers.contains(mode.id) || Build.VERSION.SDK_INT < mode.minSdk || !FrostpunkRadv.xclipse(this, report)) return;
+        String title = VulkanDriver.RADV.title(this);
+        card.addView(ui.label(FrostpunkRadv.title(this, title), 14, ui.text));
+        card.addView(ui.label(FrostpunkDevice.text(this, "radv_hint"), 12, ui.muted));
+        TextView choose = ui.button(Texts.t(this, Texts.TURNIP_CHOOSE), Ui.SECONDARY, () -> pick(Pickers.DRIVER, ASK_RADV_DRIVER, null));
+        Ui.enable(choose, idle());
+        if (title.isEmpty()) { card.addView(ui.buttons(choose)); return; }
+        TextView remove = ui.button(FrostpunkDevice.text(this, "radv_remove"), Ui.QUIET, () -> resetDriver(VulkanDriver.RADV));
+        Ui.enable(remove, idle());
+        card.addView(ui.buttons(choose, remove));
+    }
+
+    /** Another build of Frostpunk.exe: names it and offers its details to copy. False for any other failure. */
+    private boolean fpExe(Throwable failure) {
+        if (!(failure instanceof FrostpunkExe.Unsupported)) return false;
+        FrostpunkExe exe = ((FrostpunkExe.Unsupported)failure).exe;
+        String message, details;
+        try {
+            message = FrostpunkExe.message(this, exe);
+            details = FrostpunkExe.details(exe, FrostpunkExe.supported(this));
+        } catch (java.io.IOException broken) { return false; }
+        android.util.Log.w("FrostpunkLauncher", details);
+        State.put(this, State.CHOICES, FrostpunkExe.DETAILS, details);
+        error(message);
+        ui.show(ui.dialog().setTitle(FrostpunkDevice.text(this, "exe_title"))
+            .setMessage(message + "\n\n" + FrostpunkDevice.text(this, "exe_report"))
+            .setPositiveButton(Texts.t(this, Texts.COPY_DIAGNOSTICS), (dialog, which) -> copyDiagnostics())
+            .setNegativeButton(Texts.t(this, Texts.CANCEL), null));
+        return true;
+    }
+
     private String fpDeviceProblem(Spec.Distribution distribution) {
         if (gpu == null || initializing || !ready(distribution)) return null;
         if (!Probe.carried(this)) return FrostpunkDevice.text(this, "no_probe");
@@ -185,13 +219,19 @@
         if (fpDataPlay != distribution) {
             fpDataPlay = distribution;
             setBusy(Texts.PLAY, FrostpunkDevice.tr(this, "Checking game files…", "Проверка файлов игры…"));
-            background(() -> { FrostpunkFiles.launcher(this, game, distribution); return new FrostpunkData(this, game); }, job -> {
+            background(() -> {
+                FrostpunkFiles.launcher(this, game, distribution);
+                FrostpunkExe.checkPlay(this, game);
+                if (!State.get(this, State.CHOICES, FrostpunkExe.DETAILS, "").isEmpty())
+                    State.update(this, State.CHOICES, values -> values.remove(FrostpunkExe.DETAILS));
+                return new FrostpunkData(this, game);
+            }, job -> {
                 setBusy(null);
                 startJob(job);
             }, failure -> {
                 setBusy(null);
                 fpDataPlay = null;
-                note(Texts.GAME_FILES, String.valueOf(failure.getMessage()), true);
+                if (!fpExe(failure)) note(Texts.GAME_FILES, String.valueOf(failure.getMessage()), true);
             });
             return true;
         }

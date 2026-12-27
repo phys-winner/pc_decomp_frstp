@@ -16,6 +16,7 @@ whatever revision is latest:
 | libadrenotools | [bylaws/libadrenotools](https://github.com/bylaws/libadrenotools) | `8fae8ce254dfc1344527e05301e43f37dea2df80` | BSD-2-Clause |
 | linkernsbypass | [bylaws/libadrenotools](https://github.com/bylaws/libadrenotools) submodule | `aa3975893d83ef1bc84c321ec60c65fbf1287887` | BSD-2-Clause |
 | FidelityFX FSR1 | [GPUOpen-Effects/FidelityFX-FSR](https://github.com/GPUOpen-Effects/FidelityFX-FSR) | `a21ffb8f6c13233ba336352bdff293894c706575` | MIT |
+| Snapdragon GSR 1 (`sgsr1_shader_mobile_edge_direction.frag`) | [SnapdragonGameStudios/snapdragon-gsr](https://github.com/SnapdragonGameStudios/snapdragon-gsr) | `d926f074bcb9d714e179f1ce0fcb9ee2eeb5074e` | BSD-3-Clause |
 | FSR3 Android | [Snowapril/fsr3-android](https://github.com/Snowapril/fsr3-android) | `3a369b3d2d3734de0f6e7aa84084879fe7f70535` | MIT and retained SDK notices |
 | OpenAL Soft | [kcat/openal-soft](https://github.com/kcat/openal-soft) | `b2c48f7718ef3fcf67921a8b6534c4914e328970` | LGPL; bundled COPYING and support-library notices |
 | Oboe | [google/oboe](https://github.com/google/oboe) | `b115f47593969fd67a21e9f63640ffef749b5067` | Apache-2.0 |

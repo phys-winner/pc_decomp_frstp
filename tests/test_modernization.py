@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
@@ -29,12 +30,20 @@ def test_core_policy_fixtures():
     build.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='modernize-', dir=build) as temp:
         binary = (Path(temp).relative_to(ROOT) / 'core').as_posix()
-        prefix = []
-        if os.name == 'nt':
-            prefix = ['wsl.exe', '--cd', '/mnt/' + ROOT.drive[0].lower() + ROOT.as_posix()[2:], '--']
-        subprocess.run(prefix + ['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-I.',
-                       'tests/modernize_core_fixture.c', '-o', binary], cwd=ROOT, check=True)
-        subprocess.run(prefix + [binary], cwd=ROOT, check=True)
+        if os.name == 'nt' and shutil.which('zig'):
+            executable = Path(temp) / 'core.exe'
+            subprocess.run([shutil.which('zig'), 'cc', '-target', 'x86_64-windows-gnu', '-UNDEBUG',
+                            '-std=c11', '-Wall', '-Wextra', '-Werror', '-I.',
+                            'tests/modernize_core_fixture.c', '-o', str(executable)], cwd=ROOT,
+                           check=True, capture_output=True, text=True, timeout=90)
+            subprocess.run([str(executable)], cwd=ROOT, check=True, capture_output=True, text=True, timeout=90)
+        else:
+            prefix = []
+            if os.name == 'nt':
+                prefix = ['wsl.exe', '--cd', '/mnt/' + ROOT.drive[0].lower() + ROOT.as_posix()[2:], '--']
+            subprocess.run(prefix + ['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-I.',
+                           'tests/modernize_core_fixture.c', '-o', binary], cwd=ROOT, check=True)
+            subprocess.run(prefix + [binary], cwd=ROOT, check=True)
 
 
 def test_native_worker_entry_points():
@@ -64,6 +73,14 @@ def test_core_monitor_learning_clipping_and_rejected_pool():
     source = source.replace('fp_native_worker("core-monitor", 1);', '(void)0;')
     prefix = r'''
 #define _GNU_SOURCE
+#ifdef _WIN32
+#include <stdlib.h>
+static int fixture_setenv(const char *n,const char *v,int overwrite) {
+    if(!overwrite&&getenv(n)) return 0;
+    return _putenv_s(n,v);
+}
+#define setenv fixture_setenv
+#endif
 #include "android/host/native_worker.h"
 #include <time.h>
 #include <string.h>
@@ -130,12 +147,61 @@ int main(void) {
         fixture = directory / 'monitor.c'
         fixture.write_text(prefix + source + suffix, encoding='utf-8')
         relative = directory.relative_to(ROOT).as_posix()
-        command = []
-        if os.name == 'nt':
-            command = ['wsl.exe', '--cd', '/mnt/' + ROOT.drive[0].lower() + ROOT.as_posix()[2:], '--']
-        subprocess.run(command + ['cc', '-std=c11', '-I.', '-Iandroid/host', relative + '/monitor.c',
-                                  '-pthread', '-o', relative + '/monitor'], cwd=ROOT, check=True, capture_output=True)
-        subprocess.run(command + [relative + '/monitor'], cwd=ROOT, check=True, capture_output=True)
+        if os.name == 'nt' and shutil.which('zig'):
+            shims = directory / 'shims'
+            (shims / 'sys').mkdir(parents=True)
+            (shims / 'sched.h').write_text(r'''#pragma once
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+#define CPU_SETSIZE 1024
+typedef struct { uint64_t bits[CPU_SETSIZE/64]; } cpu_set_t;
+static inline void fixture_cpu_zero(cpu_set_t *s){memset(s,0,sizeof(*s));}
+static inline void fixture_cpu_set(unsigned c,cpu_set_t *s){if(c<CPU_SETSIZE)s->bits[c/64]|=UINT64_C(1)<<(c%64);}
+static inline int fixture_cpu_isset(unsigned c,const cpu_set_t *s){return c<CPU_SETSIZE&&(s->bits[c/64]>>(c%64)&1);}
+static inline int fixture_cpu_count(const cpu_set_t *s){int n=0;for(unsigned i=0;i<CPU_SETSIZE;i++)n+=fixture_cpu_isset(i,s);return n;}
+#define CPU_ZERO(s) fixture_cpu_zero(s)
+#define CPU_SET(c,s) fixture_cpu_set((c),(s))
+#define CPU_ISSET(c,s) fixture_cpu_isset((c),(s))
+#define CPU_COUNT(s) fixture_cpu_count(s)
+#define CPU_EQUAL(a,b) (memcmp((a),(b),sizeof(cpu_set_t))==0)
+int sched_getaffinity(int,size_t,cpu_set_t*);
+int sched_setaffinity(int,size_t,const cpu_set_t*);
+''', encoding='utf-8')
+            (shims / 'unistd.h').write_text(r'''#pragma once
+typedef int pid_t;
+#define F_OK 0
+static inline int access(const char*,int){return -1;}
+static inline pid_t getpid(void){return 1;}
+static inline pid_t gettid(void){return 1;}
+''', encoding='utf-8')
+            (shims / 'sys/resource.h').write_text(r'''#pragma once
+#define PRIO_PROCESS 0
+static inline int setpriority(int,int,int){return 0;}
+''', encoding='utf-8')
+            (shims / 'pthread.h').write_text(r'''#pragma once
+typedef unsigned long pthread_t;
+static inline int pthread_create(pthread_t*,const void*,void*(*)(void*),void*){return 1;}
+static inline int pthread_detach(pthread_t){return 0;}
+''', encoding='utf-8')
+            (shims / 'time.h').write_text(r'''#pragma once
+typedef int clockid_t;
+struct timespec { long tv_sec; long tv_nsec; };
+#define CLOCK_MONOTONIC 1
+''', encoding='utf-8')
+            executable = directory / 'monitor.exe'
+            subprocess.run([shutil.which('zig'), 'cc', '-target', 'x86_64-windows-gnu', '-std=c11',
+                            '-O2', '-UNDEBUG', '-I' + str(shims), '-I.', '-Iandroid/host',
+                            relative + '/monitor.c', '-o', str(executable)], cwd=ROOT,
+                           check=True, capture_output=True, text=True, timeout=90)
+            subprocess.run([str(executable)], cwd=ROOT, check=True, capture_output=True, text=True, timeout=90)
+        else:
+            command = []
+            if os.name == 'nt':
+                command = ['wsl.exe', '--cd', '/mnt/' + ROOT.drive[0].lower() + ROOT.as_posix()[2:], '--']
+            subprocess.run(command + ['cc', '-std=c11', '-I.', '-Iandroid/host', relative + '/monitor.c',
+                                      '-pthread', '-o', relative + '/monitor'], cwd=ROOT, check=True, capture_output=True)
+            subprocess.run(command + [relative + '/monitor'], cwd=ROOT, check=True, capture_output=True)
 
 
 def test_core_fight_launcher_and_monitor():

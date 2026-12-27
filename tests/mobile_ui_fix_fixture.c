@@ -66,5 +66,8 @@ int main(void){
     snprintf(value,sizeof(value),"%" PRIx64,PHONE_TECH_CARD_TOP);
     set_mask(value);now_ns+=500000000;check(PHONE_TECH_CARD_TOP);
     assert(!phone_ui_fix(PHONE_TECH_CARD_TOP));
+    /* Held during one of our passes: no new value, then the changed property is seen again. */
+    phone_ui_held=1;set_mask("10");now_ns+=500000000;check(PHONE_TECH_CARD_TOP);
+    phone_ui_held=0;check(0x10);
     puts("PASS: shared UI disable parser, 23 independent fixes, defaults, malformed values, polling, restore, combined mask");
 }

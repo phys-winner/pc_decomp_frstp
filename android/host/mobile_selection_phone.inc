@@ -2,18 +2,16 @@
  * ui_fix disable bits use Qn = 1u << (n-1), shared across recipe groups. */
 typedef struct {uint64_t node;uint32_t id;float font,desktop;unsigned bit;} selection_phone_text;
 static selection_phone_text selection_phone_texts[2048];
-static unsigned selection_phone_text_count;
+UI_TABLE(selection_text_table,"texts",selection_phone_texts,NULL);
 static void selection_phone_font(CPU *cpu,uint64_t node,float minimum,unsigned bit,unsigned header){
     if(rd64(node)!=GVA(0x141DED7D8)||rd8(node+0x40e))return;
-    uint32_t id=rd32(node+0x1e4);unsigned i=0;
-    for(;i<selection_phone_text_count;++i)
-        if(selection_phone_texts[i].node==node&&selection_phone_texts[i].id==id)break;
+    uint32_t id=rd32(node+0x1e4);int i=ui_table_find(&selection_text_table,node,id);
     unsigned enabled=selection_fix_on(bit);
     ui_row_saved *row=ui_row_remember(node,0);
-    if(i==selection_phone_text_count){
-        if(!enabled||i==2048)return;
+    if(i<0){
+        if(!enabled)return;
         float font=rdss(node+0x3a0);
-        selection_phone_texts[selection_phone_text_count++]=(selection_phone_text){node,id,font,row&&row->active?row->size:font,bit};
+        i=ui_table_add(&selection_text_table,node,id,&(selection_phone_text){node,id,font,row&&row->active?row->size:font,bit});if(i<0)return;
     }
     selection_phone_text *saved=&selection_phone_texts[i];
     law_photo_saved *box=law_photo_remember(node);if(!box)return;

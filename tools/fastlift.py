@@ -461,6 +461,7 @@ OUTPUT_LABEL_CALL = '    fp_output_labels(c,c->rdx);\n'
 FRAME_CALL = '    fp_frame_options(c,c->rdx);\n'
 FRAME_FN = 'static void fp_frame_options(CPU *cpu,uint64_t row) {'
 GETTER_OPEN = 'void L_000141A17C60(CPU *c)\n{\n'
+TESSELLATION_INCLUDE = '#include "port_tessellation.inc"\n'
 OUTPUT_LABEL_FN = '''static int fp_label_matches(uint64_t text, const char *want) {
     const unsigned char *bytes;
     size_t i;
@@ -523,6 +524,12 @@ static void fp_output_labels(CPU *cpu, uint64_t row) {
 '''
 
 
+def port_settings_last_row(text):
+    """Rows 35 and 36 (idle rate and city picture in pause) only store their values: getter id, setter id minus one."""
+    text = re.sub(r'(if\(R32\(c->rcx\)>=21u&&R32\(c->rcx\)<=)3[45]u\)', r'\g<1>36u)', text)
+    return re.sub(r'(if\(R32\(c->rbx\)>=20u&&R32\(c->rbx\)<=)3[34]u\)', r'\g<1>35u)', text)
+
+
 def port_settings_patch(text):
     """Keep pixel output-resolution labels when unit 959 is regenerated.
 
@@ -530,7 +537,7 @@ def port_settings_patch(text):
     write does not: "60 FPS" is visible only because frame options use that append.
     """
     if FRAME_FN not in text:
-        return text
+        return port_settings_last_row(text)  # a unit that already has the older rows
     text = text.replace('uint32_t fp_port_frame_rates(uint32_t rates[32]);\n',
                         '#include "port_settings.h"\n', 1)
     text = text.replace('uint32_t rates[32],count=fp_port_frame_rates(rates);',
@@ -580,13 +587,27 @@ def port_settings_patch(text):
     # Row 34: save only after the asynchronous localized stability warning is accepted.
     text = text.replace('R32(c->rcx)<=33u', 'R32(c->rcx)<=34u')
     text = text.replace('R32(c->rbx)<=32u', 'R32(c->rbx)<=33u')
+    text = port_settings_last_row(text)
     if '#include "port_tessellation.inc"' not in text:
         text = text.replace('#include "port_help.inc"', '#include "port_help.inc"\n#include "port_tessellation.inc"', 1)
         anchor = '        fp_port_setting_effects(c,R32(c->rbx)+1u,rd32(c->rsp+0x50u));\n'
         if text.count(anchor) != 1:
             raise ValueError('tessellation setter anchor drifted')
         text = text.replace(anchor, anchor + '        if(R32(c->rbx)+1u==FP_SETTING_TESSELLATION)fp_port_tessellation_warning(c);\n', 1)
-
+    # Row 28: the option list with "Custom...", and the dialog when an arrow lands on it.
+    if '#include "port_frame_limit.inc"' not in text:
+        if text.count(FRAME_FN) != 1 or text.count(TESSELLATION_INCLUDE) != 1:
+            raise ValueError('port settings frame helper drifted')
+        start = text.index(FRAME_FN)
+        text = text[:start] + text[text.index('\n}\n', start) + 3:]
+        text = text.replace(TESSELLATION_INCLUDE, TESSELLATION_INCLUDE + '#include "port_frame_limit.inc"\n', 1)
+        for va in ('141A17950', '141A17AE0'):
+            text, found = re.subn(r'^void L_000%s\(CPU \*(?:restrict )?c\)\n\{\n' % va, lambda m: (
+                'static void fp_frame_limit_original_%s(CPU *);\n'
+                'void L_000%s(CPU *c){fp_frame_limit_step(c,fp_frame_limit_original_%s);}\n' % (va, va, va)
+                + m[0].replace('void L_000' + va, 'static void fp_frame_limit_original_' + va)), text, flags=re.M)
+            if found != 1:
+                raise ValueError('settings arrow drifted: ' + va)
     return text
 
 

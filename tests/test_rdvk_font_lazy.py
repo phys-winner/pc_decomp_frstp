@@ -28,7 +28,7 @@ def test_font_lazy():
              "VkFormat texture_view_format(", "VkImageView make_image_view(", "const char* view_type_name(",
              "void ensure_font_view(", "VkImageView view_of_type(", "uint32_t create_srv("]
     context = (ROOT / "android/vulkan/lib/context.cpp").read_text()
-    context_names = ["void Context::set_srv(", "void Context::transition(", "uint32_t Context::map(",
+    context_names = ["bool is_depth_texture(", "void Context::set_srv(", "void Context::transition(", "uint32_t Context::map(",
                      "void Context::unmap(", "void Context::update_subresource(",
                      "void Context::copy_resource(", "void Context::copy_region("]
     # Keep the complete production methods; only external services are mocked.

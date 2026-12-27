@@ -132,6 +132,7 @@ struct Features {
     bool depth_bias_clamp = false, dual_src_blend = false, depth_clip = false;
     bool host_query_reset = false, occlusion_precise = false;
     bool image_format_list = false, sampler_mirror_clamp = false;
+    bool load_store_none = false;   /* attachments a pass leaves alone (VK_KHR/EXT_load_store_op_none) */
     bool rotated_present = false;
     bool qualcomm_shader_interfaces = false;
     /* SPIR-V capabilities of the game's shaders that depend on optional device features. */

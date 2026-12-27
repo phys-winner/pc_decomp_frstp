@@ -92,7 +92,7 @@ def run(command,timeout=60):
     assert p.returncode==0,(command,p.returncode,p.stdout,p.stderr)
     return p
 
-flags=['--target=x86_64-pc-windows-msvc','-O2','-std=c11','-fno-strict-aliasing','-fwrapv','-ffp-contract=off','-fno-math-errno','-DFROSTPUNK_WINDOWS_HOST=1','-I'+str(OUT/'include')]
+flags=['--target=x86_64-pc-windows-msvc','-O2','-std=c11','-fno-strict-aliasing','-fwrapv','-ffp-contract=off','-fno-math-errno','-DFROSTPUNK_WINDOWS_HOST=1','-I'+str(OUT/'include'),'-I'+str(ROOT/'native/runtime64')]
 objects=[];codegen={}
 instruction_lists={}
 for source in sources:

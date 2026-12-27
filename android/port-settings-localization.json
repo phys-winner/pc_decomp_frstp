@@ -27,7 +27,10 @@
     "Cancel",
     "Enter text",
     "Cancel",
-    "OK"
+    "OK",
+    "Custom...",
+    "Lower frame rate in pause",
+    "Do not redraw the still city in pause"
   ],
   "de": [
     "Render-Skalierung",
@@ -57,7 +60,10 @@
     "Abbrechen",
     "Text eingeben",
     "Abbrechen",
-    "OK"
+    "OK",
+    "Eigener Wert...",
+    "Bildrate in der Pause senken",
+    "Stadt in der Pause nicht neu zeichnen"
   ],
   "pl": [
     "Skala renderowania",
@@ -87,7 +93,10 @@
     "Anuluj",
     "Wpisz tekst",
     "Anuluj",
-    "OK"
+    "OK",
+    "Własna wartość...",
+    "Obniżaj liczbę FPS podczas pauzy",
+    "Nie rysuj miasta ponownie podczas pauzy"
   ],
   "ru": [
     "Масштаб рендеринга",
@@ -117,7 +126,10 @@
     "Отмена",
     "Введите текст",
     "Отмена",
-    "ОК"
+    "ОК",
+    "Своё значение...",
+    "Снижать частоту кадров на паузе",
+    "Не перерисовывать город на паузе"
   ],
   "fr": [
     "Échelle de rendu",
@@ -147,7 +159,10 @@
     "Annuler",
     "Saisissez du texte",
     "Annuler",
-    "OK"
+    "OK",
+    "Personnalisée...",
+    "Réduire les IPS en pause",
+    "Ne pas redessiner la ville en pause"
   ],
   "es": [
     "Escala de renderizado",
@@ -177,7 +192,10 @@
     "Cancelar",
     "Introduce texto",
     "Cancelar",
-    "Aceptar"
+    "Aceptar",
+    "Personalizado...",
+    "Reducir los FPS en pausa",
+    "No redibujar la ciudad en pausa"
   ],
   "it": [
     "Scala di rendering",
@@ -207,7 +225,10 @@
     "Annulla",
     "Inserisci testo",
     "Annulla",
-    "OK"
+    "OK",
+    "Personalizzato...",
+    "Riduci gli FPS in pausa",
+    "Non ridisegnare la città in pausa"
   ],
   "pt-BR": [
     "Escala de renderização",
@@ -237,7 +258,10 @@
     "Cancelar",
     "Digite o texto",
     "Cancelar",
-    "OK"
+    "OK",
+    "Personalizado...",
+    "Reduzir a taxa de quadros na pausa",
+    "Não redesenhar a cidade na pausa"
   ],
   "tr": [
     "İşleme ölçeği",
@@ -267,7 +291,10 @@
     "İptal",
     "Metin girin",
     "İptal",
-    "Tamam"
+    "Tamam",
+    "Özel...",
+    "Duraklatmada kare hızını düşür",
+    "Duraklatmada şehri yeniden çizmeyi atla"
   ],
   "ja": [
     "レンダリング倍率",
@@ -297,7 +324,10 @@
     "キャンセル",
     "テキストを入力",
     "キャンセル",
-    "OK"
+    "OK",
+    "カスタム...",
+    "ポーズ中のフレームレート低減",
+    "ポーズ中は都市を再描画しない"
   ],
   "ko": [
     "렌더링 배율",
@@ -327,7 +357,10 @@
     "취소",
     "텍스트 입력",
     "취소",
-    "확인"
+    "확인",
+    "사용자 지정...",
+    "일시 중지 중 프레임 속도 낮추기",
+    "일시 중지 중 도시를 다시 그리지 않음"
   ],
   "zh-CN": [
     "渲染比例",
@@ -357,7 +390,10 @@
     "取消",
     "输入文本",
     "取消",
-    "确定"
+    "确定",
+    "自定义...",
+    "暂停时降低 FPS",
+    "暂停时不重绘城市"
   ],
   "fa": [
     "مقیاس رندر",
@@ -387,7 +423,10 @@
     "لغو",
     "متن را وارد کنید",
     "لغو",
-    "تأیید"
+    "تأیید",
+    "سفارشی...",
+    "کاهش نرخ فریم هنگام مکث",
+    "عدم ترسیم دوباره شهر هنگام مکث"
   ],
   "cs": [
     "Měřítko vykreslování",
@@ -417,7 +456,10 @@
     "Zrušit",
     "Zadejte text",
     "Zrušit",
-    "OK"
+    "OK",
+    "Vlastní...",
+    "Nižší snímková frekvence při pauze",
+    "Nepřekreslovat město při pauze"
   ],
   "hu": [
     "Renderelési skála",
@@ -447,6 +489,9 @@
     "Mégse",
     "Írj be szöveget",
     "Mégse",
-    "OK"
+    "OK",
+    "Egyéni...",
+    "Kisebb képkockasebesség szünetben",
+    "Ne rajzolja újra a várost szünetben"
   ]
 }

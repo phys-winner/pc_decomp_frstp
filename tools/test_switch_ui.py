@@ -10,7 +10,8 @@ from test_android_touch_controls import extract
 output = ROOT / 'build/switch-ui-20261112/touch-check'
 output.mkdir(parents=True, exist_ok=True)
 source = (ROOT / 'android/app/TouchControls.java').read_text(encoding='utf-8')
-methods = '\n'.join(extract(source, name) for name in ('private float switchX(', 'private float switchY(', 'private boolean switchChoose(',
+methods = '\n'.join(extract(source, name) for name in ('private float switchX(', 'private float switchY(', 'private float fanX(', 'private float fanY(', 'private int fanItem(',
+                                                      'private void openSwitchFan()', 'private boolean switchChoose(',
                                                       'private int switchItem(', 'private boolean switchActivate(', 'private boolean switchMenu(',
                                                       'public boolean performAccessibilityAction(', 'private boolean switchTouch(', 'private void stopGamepad('))
 methods = methods.replace('android.os.Bundle', 'Object')

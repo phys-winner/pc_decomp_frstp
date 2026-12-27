@@ -1,6 +1,5 @@
 """Build a Frostpunk release from the validated private AOT/base-APK inputs."""
 import os
-import shutil
 import hashlib
 import json
 from pathlib import Path
@@ -24,7 +23,7 @@ assert builder.sha(builder.BASE_APK) == 'a7a62b8f72aa6b2fbd685a0c6c8a8807a9f191a
 OUT.mkdir(parents=True, exist_ok=True)
 extra_host = ['android/host/zip_files.c', 'reference/launcher-zipmount/zipmount.c']
 release_host = ['android/host/' + name + '.c' for name in
-                ('fan_languages', 'guid_search_native', 'entity_walk_native', 'visibility_native')]
+                ('fan_languages', 'guid_search_native', 'entity_walk_native', 'visibility_native', 'city_reuse')]
 source_names = sorted(set(json.loads(builder.CANONICAL.read_text())['sources'] + builder.EXTRA_HOST + extra_host + release_host))
 source_names = sorted(set(source_names + ['android/host/win64_openal.c']))
 source_pins = {name: builder.sha(ROOT / builder.SOURCE_OVERRIDE.get(name, name)) for name in source_names}
@@ -56,6 +55,7 @@ subprocess.run([sys.executable, '-X', 'utf8', '-B', str(ROOT / 'tools/fastlift.p
 runtime_units[795] = str(visibility_build / 'obj/recomp_funcs_0795.o')
 native_hooks = {
     810: ('L_000140E92AF0', 'L_000140E92B80'),
+    811: ('L_000140EA93B0',),  # the 3D view is left out of a frame (city_reuse.c)
     812: ('L_000140EB45F0',),
     822: ('L_000140F8F530',),
     823: ('L_000140F9B260',),  # temperature-mode backing before FRAME's HUD children
@@ -211,7 +211,3 @@ report = dict(apk=str(final.relative_to(ROOT)), apk_sha256=builder.sha(final), b
 report['public_binary_redactions'] = redactions
 (OUT / 'receipt.json').write_text(json.dumps(report, indent=2) + '\n')
 print(json.dumps({key: report[key] for key in ('apk', 'apk_sha256', 'bytes', 'runtime_sha256')}, indent=2), flush=True)
-
-for alias in ('Frostpunk-' + VERSION[0] + '.apk', 'Frostpunk.apk') if PUB == ROOT / 'pub' else ():
-    shutil.copyfile(final, final.parent / alias)
-    (final.parent / (alias + '.sha256')).write_text(builder.sha(final) + '  ' + alias + '\n', encoding='ascii')

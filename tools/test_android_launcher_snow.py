@@ -31,7 +31,9 @@ def main():
     checks.STUBS = checks.STUBS.replace('class Path {', '''class Path {
         final List<float[]> circles=new ArrayList<>();void rewind(){circles.clear();}
         void addCircle(float x,float y,float r,Direction direction){circles.add(new float[]{x,y,r});}''')
-    checks.STUBS = checks.STUBS.replace('void drawPath(Path path,Paint paint){assert clipped;}',
+    checks.STUBS = checks.STUBS.replace(
+        '''void drawPath(Path path,Paint paint){assert clipped&&paint.shader==null;
+        paths.add(new ArrayList<>(path.vertices));fills.add(paint.colour);positions+=path.vertices.toString()+paint.colour;}''',
         'void drawPath(Path path,Paint paint){assert clipped;for(float[] p:path.circles)drawCircle(p[0],p[1],p[2],paint);}')
     checks.STUBS = checks.STUBS.replace('assert x>=0&&x<=path.width&&y>=0&&y<=path.height;',
         'assert x>=-r&&x<=path.width+r&&y>=-r&&y<=path.height+r;')
@@ -40,7 +42,7 @@ class Ui {
     final Context activity=new Context();final Object bold=new Object();
     static final int PRIMARY=0,SECONDARY=1,QUIET=2;
     final int accent=0xff9bd9ed,accentDark=0xff568da8,primaryFill=0xff142d3d,text=0xfff2f4f7,muted=0xffa7afbc,cell=0xff262a33;
-    final int playGlow=0xff9bd9ed,playParticles=0xffa0dcf0;
+    final int playGlow=0xff9bd9ed,playParticles=0xffa0dcf0,playFill=0xff000000;
     final String playParticleStyle="snow";
     int dp(float v){return Math.round(v);}
 ''' + methods + '\n}\n' + snow + r'''

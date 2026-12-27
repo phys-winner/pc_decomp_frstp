@@ -31,7 +31,7 @@ static float dialog_mask_projection_factor(uint64_t node) {
         return factor;
     }
     // Only an already captured baseline is valid; never capture the enlarged scale here.
-    int index=ui_index_find(mobile_layout_index,8191u,ink,rd32(ink+0x1e4));
+    int index=ui_table_find(&layout_table,ink,rd32(ink+0x1e4));
     if(index<0)return 1;
     const mobile_layout *base=&mobile_layouts[index];
     float sx=rdss(ink+0xf0),sy=rdss(ink+0xf4);
@@ -44,7 +44,7 @@ static float dialog_mask_projection_factor(uint64_t node) {
 
 static int dialog_mask_fullscreen(CPU *cpu,void (*original)(CPU*),uint64_t ink) {
     uint64_t node=cpu->rcx;
-    int index=ui_index_find(mobile_layout_index,8191u,ink,rd32(ink+0x1e4));
+    int index=ui_table_find(&layout_table,ink,rd32(ink+0x1e4));
     if(index<0)return 0;
     const mobile_layout *base=&mobile_layouts[index];
     float x,y,sx,sy;parent_transform(ink,&x,&y,&sx,&sy);

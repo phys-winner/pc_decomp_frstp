@@ -180,7 +180,8 @@ int guard_init() {
     const char* renderer = std::getenv("PORT_RENDERER");
     bool panvk = renderer && (!strcmp(renderer, "vulkan-panvk") || !strcmp(renderer, "native_vulkan_panvk") || !strcmp(renderer, "dxvk_panvk"));
     bool turnip = renderer && (!strcmp(renderer, "vulkan-turnip") || !strcmp(renderer, "native_vulkan_turnip") || !strcmp(renderer, "turnip"));
-    std::string path = std::string(host->files_dir) + (panvk ? "/rdvk-panvk-guard.txt" : turnip ? "/rdvk-turnip-guard.txt" : "/rdvk-guard.txt");
+    std::string path = std::string(host->files_dir) + (panvk ? "/rdvk-panvk-guard.txt" : turnip ? "/rdvk-turnip-guard.txt" :
+        renderer && !strcmp(renderer, "vulkan-radv") ? "/rdvk-radv-guard.txt" : "/rdvk-guard.txt");
     unsigned crashes = 0;
     if (FILE* f = fopen(path.c_str(), "r")) {
         char line[256] = {};

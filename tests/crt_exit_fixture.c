@@ -1,5 +1,8 @@
 /* Extracted production onexit implementation; dispatcher records guest callbacks. */
 #define _GNU_SOURCE
+#ifdef _MSC_VER
+#define __attribute__(attributes)
+#endif
 #include "cpu64.h"
 #include <assert.h>
 #include <errno.h>

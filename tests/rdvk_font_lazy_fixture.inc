@@ -71,6 +71,7 @@ struct Barriers { std::vector<VkImageMemoryBarrier> images; VkPipelineStageFlags
     void flush(VkCommandBuffer) { for(auto b:images)assert(b.image);images.clear(); } } barriers;
 static void layout_access(VkImageLayout,bool,VkPipelineStageFlags& stage,VkAccessFlags& access){stage=VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;access=0;}
 static bool writable_attachment_layout(VkImageLayout){return false;}
+void Context::lean_materialize(Texture*){}
 void Context::end_pass(uint8_t){}
 void Context::wait_for(Resource*){}
 uint8_t* Context::discard(Buffer*,uint32_t){return nullptr;}

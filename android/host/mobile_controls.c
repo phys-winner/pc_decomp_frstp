@@ -1,6 +1,8 @@
 #include "mobile_controls.h"
 #include "../vulkan/load_memory_policy.h"
 #include "port_settings.h"
+#include "frame_idle.h"
+#include "city_reuse.h"
 #include "text_input.h"
 #include "debug_commands.h"
 extern void fp_debug_tick(CPU*,uint64_t,int) __attribute__((weak));
@@ -114,37 +116,38 @@ static _Atomic uint64_t saved_controller;
 static float initial_heading;
 static _Atomic unsigned applied_scale;
 static struct { uint64_t root; uint32_t id; } scaled_roots[512];
-static unsigned scaled_count;
 static struct { uint64_t node; uint32_t id; unsigned axes; } partial_canvases[512];
-static unsigned partial_count;
 static struct { uint64_t node; uint32_t id; float y; unsigned translated,scale,seen; } mobile_docked[4096];
-static unsigned mobile_docked_count;
 static unsigned ui_pass;
 static struct { uint64_t node; uint32_t id; float x,y; } fitted_panels[1024];
-static unsigned fitted_count;
 static struct {uint64_t node;uint32_t id;unsigned axes;} backgrounds[512];
-static unsigned background_count;
-static unsigned placing_decoration;
+static _Thread_local unsigned placing_decoration;
 typedef struct {uint64_t node;uint32_t id;float x,y,sx,sy,w,h;unsigned dock;float px,py;unsigned input;} mobile_layout;
 static mobile_layout mobile_layouts[4096];
-static unsigned mobile_layout_count;
 static void snapshot_ui(void);
 /* Touch activity (JNI queries of the touch layer), for the UI snapshot rate. */
 static _Atomic uint64_t touch_activity_ns;
 static uint64_t monotonic_ns(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return (uint64_t)t.tv_sec*1000000000u+(uint64_t)t.tv_nsec;}
 #include "mobile_ui_fix.inc"
-static void touch_activity(void){atomic_store_explicit(&touch_activity_ns,monotonic_ns(),memory_order_relaxed);}
+extern void fp_frame_activity(void) __attribute__((weak));
+extern void fp_city_input(void) __attribute__((weak));
+static void touch_activity(void){atomic_store_explicit(&touch_activity_ns,monotonic_ns(),memory_order_relaxed);if(fp_frame_activity)fp_frame_activity();if(fp_city_input)fp_city_input();}
+/* Nothing moves by itself: the main menu or the pause menu, or a city whose clock stands and whose camera
+ * is at rest.  A loading screen never counts, the engine loads per frame.  Read by the frame pacer. */
+static _Atomic uint64_t picture_still_ns; /* time of the last snapshot that found the picture still, 0: it moves */
+static unsigned main_menu_visible,main_menu_page_visible,moving_screen_visible,city_still;static uint64_t city_seen_ns;
+/* For fp_mobile_city_facts: full-screen menus with the city as their background, screens that need the city itself, the
+ * camera system of the last update and the number of updates. */
+static unsigned city_menu_visible,city_screen_visible,city_updates;static uint64_t city_camera_system;
+unsigned fp_mobile_picture_still(void){return fp_still_now(monotonic_ns(),atomic_load_explicit(&picture_still_ns,memory_order_relaxed));}
 static void parent_transform(uint64_t node,float *x,float *y,float *sx,float *sy);
 static unsigned map_gate_next_opens(void);
 static void selection_tab_fit(CPU *cpu,uint64_t node);
 
-/* (node, id) -> index of the append-only UI tracking arrays above. Their entries never leave,
- * and the UI pass used to scan them linearly for every node of every frame, so its cost grew
- * with the session. Entries are unique per (node, id), so the index returns the same entry the
- * scan found. Node 0 marks an empty slot; tables stay at most half full. */
+/* (node, id) -> index of the UI tracking arrays above. The UI pass used to scan them linearly for
+ * every node of every frame. Entries are unique per (node, id), so the index returns the same entry
+ * the scan found. Node 0 marks an empty slot; tables stay at most half full. */
 typedef struct { uint64_t node; uint32_t id; int32_t index; } ui_index_slot;
-static ui_index_slot docked_index[8192],partial_index[1024],scaled_index[1024],fitted_index[2048],background_index[1024];
-static ui_index_slot mobile_layout_index[8192];
 static unsigned ui_index_hash(uint64_t node,uint32_t id){
     return (unsigned)(((node^((uint64_t)id<<32)^id)*UINT64_C(0x9E3779B97F4A7C15))>>40);
 }
@@ -159,6 +162,103 @@ static void ui_index_add(ui_index_slot *table,unsigned mask,uint64_t node,uint32
     unsigned h=ui_index_hash(node,id)&mask;
     while(table[h].node){if(table[h].node==node&&table[h].id==id)return;h=(h+1)&mask;}
     table[h].id=id;table[h].index=index;table[h].node=node;
+}
+
+/* The arrays keep what the engine authored for a widget. The engine builds new widgets at every tab change and deletes
+ * the old ones, whose entries used to stay: in a long session an array was full and new widgets kept the PC size.
+ * Whether a widget still exists is asked from the engine's own weak handle, which we hold for every entry. Its record
+ * (140E1DEB0 makes it on demand, object +8: {object, references}) outlives the object, and the destructor 140E1DC40
+ * clears the object in it. So a widget that may be gone is never read, and one that exists without hanging on a screen
+ * keeps its entry: noted again, our enlarged size would become the authored one.
+ * An entry never moves; its slot is used again after the widget is gone, so pointers to other entries stay valid. */
+typedef struct {uint64_t node,handle;uint32_t id;} ui_table_owner;
+typedef struct {
+    const char *name;void *entries;ui_table_owner *owners;ui_index_slot *_Atomic index;ui_index_slot *spare;
+    unsigned entry_size,capacity,count,next_free,added,refused,swept,dropped;
+} ui_table;
+#define UI_TABLE(table,label,array,spare_index) \
+    static ui_table_owner table##_owners[sizeof(array)/sizeof(*array)]; \
+    static ui_index_slot table##_index[2*(sizeof(array)/sizeof(*array))]; \
+    static ui_table table={label,array,table##_owners,table##_index,spare_index,sizeof(*array),sizeof(array)/sizeof(*array)}
+/* Entries found by more than the widget: the caller searches the array and calls ui_table_touch. */
+#define UI_LIST(table,label,array) \
+    static ui_table_owner table##_owners[sizeof(array)/sizeof(*array)]; \
+    static ui_table table={label,array,table##_owners,NULL,NULL,sizeof(*array),sizeof(array)/sizeof(*array)}
+/* The queue thread looks up layouts while the UI thread drops entries: their new index is built aside. */
+static ui_index_slot layout_table_spare[8192];
+UI_TABLE(layout_table,"layouts",mobile_layouts,layout_table_spare);
+UI_TABLE(docked_table,"docked",mobile_docked,NULL); /* under input_mutex */
+UI_TABLE(fitted_table,"fitted",fitted_panels,NULL);
+UI_TABLE(partial_table,"partial",partial_canvases,NULL);
+UI_TABLE(scaled_table,"scaled",scaled_roots,NULL);
+UI_TABLE(background_table,"backgrounds",backgrounds,NULL);
+static pthread_mutex_t ui_table_mutex=PTHREAD_MUTEX_INITIALIZER;
+static unsigned ui_tables_mode=1; /* debug.fp.ui_tables: 0 = as in 0.5.1-dev (never dropped), 1 = default, 2 = and log, 3 = as 0 and log */
+/* The CPU of our pass on the UI thread; NULL on other threads and while the engine runs inside the pass, whose stack
+ * frames lie where the calls below would put theirs. */
+static _Thread_local CPU *ui_table_cpu;
+static void ui_dispatch(CPU *cpu,uint64_t function){CPU *held=ui_table_cpu;ui_table_cpu=NULL;dispatch(cpu,function);ui_table_cpu=held;}
+#define dispatch(cpu,function) ui_dispatch(cpu,function)
+static void ui_table_call(uint64_t function,uint64_t object){
+    CPU c=*ui_table_cpu;c.rsp=(c.rsp-512)&~UINT64_C(15);c.rcx=object;
+    push64(&c,UINT64_C(0xe5ee0010));dispatch(&c,function);
+}
+/* Only for a widget that the caller has just read. */
+static uint64_t ui_table_hold(uint64_t node){
+    if(!rd64(node+8))ui_table_call(UINT64_C(0x140E1DEB0),node);
+    uint64_t handle=rd64(node+8);
+    if(handle)wr32(handle+8,rd32(handle+8)+1);
+    return handle;
+}
+/* Whether the widget of a held handle is gone; its record is given back then. Without a handle: not seen in a pass yet. */
+static unsigned ui_table_gone(uint64_t handle){
+    if(!handle||rd64(handle))return 0;
+    ui_table_call(UINT64_C(0x140E1DFF0),handle);return 1;
+}
+static void ui_table_touch(ui_table *t,unsigned i,uint64_t node){
+    if(!t->owners[i].handle&&ui_table_cpu)t->owners[i].handle=ui_table_hold(node);
+}
+static int ui_table_find(ui_table *t,uint64_t node,uint32_t id){
+    int i=ui_index_find(atomic_load_explicit(&t->index,memory_order_acquire),2*t->capacity-1,node,id);
+    if(i>=0)ui_table_touch(t,(unsigned)i,node);
+    return i;
+}
+/* The slot of a new entry (all zero without one given), -1 when every slot belongs to a living widget. */
+static int ui_table_add(ui_table *t,uint64_t node,uint32_t id,const void *entry){
+    pthread_mutex_lock(&ui_table_mutex);
+    unsigned slot=t->next_free;
+    while(slot<t->count&&t->owners[slot].node)++slot;
+    if(slot==t->capacity){
+        static unsigned logged;if(!t->refused&&logged++<16)fprintf(stderr,"FP_UI_REGISTRY_FULL %s=%u\n",t->name,t->capacity);
+        t->next_free=slot;t->refused=1;pthread_mutex_unlock(&ui_table_mutex);return -1;
+    }
+    t->next_free=slot+1;t->owners[slot]=(ui_table_owner){node,0,id};
+    if(entry)memcpy((char*)t->entries+slot*t->entry_size,entry,t->entry_size);
+    if(slot==t->count)++t->count;
+    if(t->index)ui_index_add(t->index,2*t->capacity-1,node,id,(int)slot);
+    ++t->added;
+    pthread_mutex_unlock(&ui_table_mutex);
+    ui_table_touch(t,slot,node);
+    return (int)slot;
+}
+/* At the start of a pass, once in capacity/16 additions; a table full of living widgets is asked again every 64 passes. */
+static void ui_table_sweep(ui_table *t){
+    if(t->added<t->capacity/16&&!(t->refused&&ui_pass-t->swept>=64))return;
+    pthread_mutex_lock(&ui_table_mutex);
+    unsigned dropped=0;t->added=t->refused=0;t->swept=ui_pass;
+    for(unsigned i=0;i<t->count;++i){ui_table_owner *owner=&t->owners[i];
+        if(!ui_table_gone(owner->handle))continue;
+        memset(owner,0,sizeof(*owner));memset((char*)t->entries+i*t->entry_size,0,t->entry_size);++dropped;
+    }
+    if(dropped){
+        while(t->count&&!t->owners[t->count-1].node)--t->count;
+        ui_index_slot *old=t->index,*fresh=t->spare?t->spare:old;
+        if(fresh)memset(fresh,0,2*t->capacity*sizeof(*fresh));
+        for(unsigned i=0;fresh&&i<t->count;++i)if(t->owners[i].node)ui_index_add(fresh,2*t->capacity-1,t->owners[i].node,t->owners[i].id,(int)i);
+        atomic_store_explicit(&t->index,fresh,memory_order_release);if(t->spare)t->spare=old;
+        t->next_free=0;t->dropped+=dropped;
+    }
+    pthread_mutex_unlock(&ui_table_mutex);
 }
 
 static int original_dialog(uint64_t node){
@@ -194,6 +294,21 @@ static unsigned ui_shown_chain(uint64_t node){
     for(unsigned depth=0;node&&depth<40;++depth,node=rd64(node+0x230))
         if((rd32(node+0x30)|rd32(node+0x1e0)|rd8(node+0x34))&2)return 0;
     return node==0;
+}
+
+/* Screens that move by themselves while the clock of the city may be stopped. */
+static unsigned moving_screen(const char *name){return !strcmp(name,"EXT_CINEMATICS_PANEL")||!strcmp(name,"EXT_CREDITS_PANEL");}
+
+/* Pages of the main menu that cover the screen over its still background.  Not the credits, which scroll by themselves,
+ * not the expansions, where an emblem turns, and not the start screen.  In a city the stopped clock tells instead: every full-screen screen stops it. */
+static unsigned main_menu_page(const char *name){
+    static const char *const pages[]={"SETTINGS","LOADGAME","SCENARIOS","ENDLESS_MODE_SELECTION","ENDLESS_CONFIGURATION","CUSTOM_SCENARIO"};
+    if(strncmp(name,"EXT_",4))return 0;
+    for(unsigned i=0;i<sizeof(pages)/sizeof(pages[0]);++i){
+        size_t length=strlen(pages[i]);
+        if(!strncmp(name+4,pages[i],length)&&!strcmp(name+4+length,"_PANEL"))return 1;
+    }
+    return 0;
 }
 
 static uint64_t ui_owner_screen(uint64_t node){
@@ -274,8 +389,17 @@ __attribute__((visibility("default"))) int frostpunk_mobile_submit(unsigned acti
     pthread_mutex_unlock(&input_mutex);return 1;
 }
 
+static unsigned context_at(float x,float y);
 __attribute__((visibility("default"))) unsigned frostpunk_mobile_context(float x,float y) {
     touch_activity();
+    return context_at(x,y);
+}
+/* The same for the overlay's timer (every 200 ms, TouchControls.loadingPoll): not a touch, so the
+ * snapshot throttle and the idle frame rate still see an untouched screen. */
+__attribute__((visibility("default"))) unsigned frostpunk_mobile_context_poll(float x,float y) {
+    return context_at(x,y);
+}
+static unsigned context_at(float x,float y) {
     if(frostpunk_debug_state&&(frostpunk_debug_state()&4u))return 2048;
     if(!isfinite(x)||!isfinite(y)||x<0||x>1||y<0||y>1)return 0;
     // IsLoadingScreenActive: world UI exists before the loading screen has finished.
@@ -385,12 +509,10 @@ static void call_value(CPU *cpu,uint64_t function,uint64_t object,unsigned value
 }
 
 static mobile_layout *remember_layout(uint64_t node){
-    uint32_t id=rd32(node+0x1e4);int i=ui_index_find(mobile_layout_index,8191u,node,id);
+    uint32_t id=rd32(node+0x1e4);int i=ui_table_find(&layout_table,node,id);
     if(i<0){
-        if(mobile_layout_count==4096){static unsigned once;if(!once++)fprintf(stderr,"FP_UI_REGISTRY_FULL layouts=4096\n");return NULL;}
-        i=(int)mobile_layout_count++;
-        mobile_layouts[i]=(mobile_layout){node,id,rdss(node+0xc0),rdss(node+0xc4),rdss(node+0xf0),rdss(node+0xf4),rdss(node+0x210),rdss(node+0x214),rd32(node+0x138),rdss(node+0xd0),rdss(node+0xd4),rd32(node+0x1e0)&0x10};
-        ui_index_add(mobile_layout_index,8191u,node,id,i);
+        mobile_layout base={node,id,rdss(node+0xc0),rdss(node+0xc4),rdss(node+0xf0),rdss(node+0xf4),rdss(node+0x210),rdss(node+0x214),rd32(node+0x138),rdss(node+0xd0),rdss(node+0xd4),rd32(node+0x1e0)&0x10};
+        i=ui_table_add(&layout_table,node,id,&base);if(i<0)return NULL;
     }
     return &mobile_layouts[i];
 }
@@ -506,11 +628,17 @@ static unsigned construction_widget(uint64_t node) {
     return 0;
 }
 
-static unsigned small_event_mask(uint64_t node) {
-    if(rd64(node)!=GVA(0x141D796F8)||fabsf(rdss(node+0x210))>.01f)return 0;
+/* This panel is kept for the whole game and laid out from its left edge at every scale. When it is shown for the first time
+ * the size of its root is still queued, so anchors given then get no compensation and the next change of the scale moves
+ * the children by half of the difference (223 to 543). They keep the anchors of the template. */
+static unsigned small_event_child(uint64_t node) {
     uint64_t parent=rd64(node+0x230);if(!parent)return 0;
     const char *name=(const char*)(uintptr_t)rd64(parent+0x1d8);
     return name&&!strcmp(name,"EXT_DILEMMA_SMALL_PANEL");
+}
+static unsigned small_event_mask(uint64_t node) {
+    if(rd64(node)!=GVA(0x141D796F8)||fabsf(rdss(node+0x210))>.01f)return 0;
+    return small_event_child(node);
 }
 
 static unsigned law_widget(uint64_t node) {
@@ -583,28 +711,24 @@ static float phone_b_table_source(CPU *cpu,uint64_t table,float minimum);
 
 typedef struct {uint64_t node;uint32_t id,flags,mode;} technology_saved;
 static technology_saved technology_states[64];
-static unsigned technology_state_count;
+UI_TABLE(technology_table,"technology",technology_states,NULL);
 
 static technology_saved *technology_remember(uint64_t node){
-    uint32_t id=rd32(node+0x1e4);
-    for(unsigned i=0;i<technology_state_count;++i)
-        if(technology_states[i].node==node&&technology_states[i].id==id)return &technology_states[i];
-    if(technology_state_count==64)return NULL;
-    technology_saved *saved=&technology_states[technology_state_count++];
-    *saved=(technology_saved){.node=node,.id=id,.flags=rd32(node+0x1e0)&0x04000010,.mode=rd32(node+0x370)};
-    return saved;
+    uint32_t id=rd32(node+0x1e4);int i=ui_table_find(&technology_table,node,id);
+    if(i<0){
+        technology_saved saved={.node=node,.id=id,.flags=rd32(node+0x1e0)&0x04000010,.mode=rd32(node+0x370)};
+        i=ui_table_add(&technology_table,node,id,&saved);if(i<0)return NULL;
+    }
+    return &technology_states[i];
 }
 
 static void technology_restore(CPU *cpu,uint64_t node){
-    uint32_t id=rd32(node+0x1e4);
-    for(unsigned i=0;i<technology_state_count;++i){technology_saved *saved=&technology_states[i];
-        if(saved->node!=node||saved->id!=id)continue;
-        uint32_t current=rd32(node+0x1e0)&0x04000010;
-        if(saved->flags&~current)call_value(cpu,UINT64_C(0x140EC0F60),node,saved->flags&~current);
-        if(current&~saved->flags)call_value(cpu,UINT64_C(0x140EBE470),node,current&~saved->flags);
-        wr32(node+0x370,saved->mode);
-        break;
-    }
+    int i=ui_table_find(&technology_table,node,rd32(node+0x1e4));if(i<0)return;
+    technology_saved *saved=&technology_states[i];
+    uint32_t current=rd32(node+0x1e0)&0x04000010;
+    if(saved->flags&~current)call_value(cpu,UINT64_C(0x140EC0F60),node,saved->flags&~current);
+    if(current&~saved->flags)call_value(cpu,UINT64_C(0x140EBE470),node,current&~saved->flags);
+    wr32(node+0x370,saved->mode);
 }
 
 /* Synthetic hits must follow native shown state, including faded-out animation parents. */
@@ -628,7 +752,8 @@ static unsigned technology_tab_index(uint64_t tab){
 
 typedef struct {uint64_t controller,pane,key[2];uint32_t id;unsigned seen,mobile;} technology_focus_saved;
 static technology_focus_saved technology_focus_states[16];
-static unsigned technology_focus_count,technology_focus_pass;
+UI_LIST(technology_focus_table,"focus",technology_focus_states);
+static unsigned technology_focus_pass;
 static void technology_focus(CPU *cpu,uint64_t button,float width,float height){
     if(technology_focus_pass==ui_pass)return;
     technology_focus_pass=ui_pass;
@@ -637,8 +762,12 @@ static void technology_focus(CPU *cpu,uint64_t button,float width,float height){
     uint64_t reference=rd64(controller+0x188),pane=reference?rd64(reference):0;
     if(!pane||rd64(pane)!=GVA(0x141DA74C8))return;
     uint32_t id=rd32(pane+0x1e4);unsigned i=0;
-    for(;i<technology_focus_count;++i)if(technology_focus_states[i].controller==controller&&technology_focus_states[i].pane==pane&&technology_focus_states[i].id==id)break;
-    if(i==technology_focus_count){if(i==16)return;technology_focus_states[technology_focus_count++]=(technology_focus_saved){.controller=controller,.pane=pane,.id=id};}
+    for(;i<technology_focus_table.count;++i)if(technology_focus_states[i].controller==controller&&technology_focus_states[i].pane==pane&&technology_focus_states[i].id==id)break;
+    if(i==technology_focus_table.count){
+        int slot=ui_table_add(&technology_focus_table,pane,id,&(technology_focus_saved){.controller=controller,.pane=pane,.id=id});
+        if(slot<0)return;i=(unsigned)slot;
+    }
+    ui_table_touch(&technology_focus_table,i,pane);
     technology_focus_saved *saved=&technology_focus_states[i];unsigned mobile=applied_scale>100;
     unsigned changed=!saved->seen||saved->mobile!=mobile||memcmp(saved->key,(void*)(uintptr_t)(controller+0xe0),16);
     memcpy(saved->key,(void*)(uintptr_t)(controller+0xe0),16);saved->seen=1;saved->mobile=mobile;
@@ -669,19 +798,20 @@ static void technology_focus(CPU *cpu,uint64_t button,float width,float height){
 }
 
 /* Visibility of purely decorative nodes that the phone layout drops (restored at 100%). */
-typedef struct {uint64_t node;uint32_t id;} mobile_hidden_saved;
+typedef struct {uint64_t node;uint32_t id,hidden;} mobile_hidden_saved;
 static mobile_hidden_saved mobile_hidden[128];
-static unsigned mobile_hidden_count;
+UI_TABLE(mobile_hidden_table,"hidden",mobile_hidden,NULL);
 static void mobile_decoration_visible(CPU *cpu,uint64_t node,unsigned visible){
-    uint32_t id=rd32(node+0x1e4);unsigned i=0;
-    for(;i<mobile_hidden_count;++i)if(mobile_hidden[i].node==node&&mobile_hidden[i].id==id)break;
+    uint32_t id=rd32(node+0x1e4);int i=ui_table_find(&mobile_hidden_table,node,id);
+    unsigned hidden=i>=0&&mobile_hidden[i].hidden;
     if(!visible){
-        if(i<mobile_hidden_count||(rd32(node+0x1e0)&2)||mobile_hidden_count==128)return;
-        mobile_hidden[mobile_hidden_count++]=(mobile_hidden_saved){node,id};
-        call_value(cpu,UINT64_C(0x140EC0F60),node,2);
-    } else if(i<mobile_hidden_count){
+        if(hidden||(rd32(node+0x1e0)&2))return;
+        if(i<0)i=ui_table_add(&mobile_hidden_table,node,id,&(mobile_hidden_saved){node,id,0});
+        if(i<0)return;
+        mobile_hidden[i].hidden=1;call_value(cpu,UINT64_C(0x140EC0F60),node,2);
+    } else if(hidden){
         if(rd32(node+0x1e0)&2)call_value(cpu,UINT64_C(0x140EBE470),node,2);
-        mobile_hidden[i]=mobile_hidden[--mobile_hidden_count];
+        mobile_hidden[i].hidden=0;
     }
 }
 
@@ -798,7 +928,7 @@ static void technology_contents(CPU *cpu,uint64_t node,unsigned depth,unsigned *
 
 typedef struct {uint64_t root;uint32_t id,ignore[2];float wrap[2][2],actual[9][2];unsigned char limit[2];unsigned active;} mobile_scouts_saved;
 static mobile_scouts_saved mobile_scouts[16];
-static unsigned mobile_scouts_count;
+UI_LIST(mobile_scouts_table,"scouts",mobile_scouts);
 
 static void mobile_message_wrap(CPU *cpu,uint64_t text,float width,float height,unsigned limit){
     if(rd8(text+0x40e)||!isfinite(width)||width<0||!isfinite(height)||height<0)return;
@@ -806,7 +936,7 @@ static void mobile_message_wrap(CPU *cpu,uint64_t text,float width,float height,
     // UIText's own Begin/EndUpdate rebuilds glyphs and measured height with the new width, preserving localization and markup.
     call_value(cpu,UINT64_C(0x140FB3C50),text,0);
     wrss(text+0x37c,width);wrss(text+0x380,height);wr8(text+0x384,(unsigned char)limit);
-    call_value(cpu,UINT64_C(0x140FB4090),text,0);
+    call_value(cpu,UINT64_C(0x140FB4090),text,0);++phone_fix_layouts;
 }
 
 static float mobile_message_height(uint64_t text){
@@ -836,16 +966,18 @@ static int mobile_scouts_layout(CPU *cpu,uint64_t root,float width,float height)
        ||rd64(text)!=GVA(0x141DED7D8)||rd64(title)!=GVA(0x141DED7D8))return 0;
     uint64_t nodes[]={root,animation,background,body,content,text,title,close,icon};
     uint32_t id=rd32(root+0x1e4);unsigned index=0;
-    for(;index<mobile_scouts_count;++index)if(mobile_scouts[index].root==root&&mobile_scouts[index].id==id)break;
-    if(index==mobile_scouts_count){
-        if(applied_scale<=100||index==16)return 0;
-        mobile_scouts_saved *saved=&mobile_scouts[mobile_scouts_count++];saved->root=root;saved->id=id;
+    for(;index<mobile_scouts_table.count;++index)if(mobile_scouts[index].root==root&&mobile_scouts[index].id==id)break;
+    if(index==mobile_scouts_table.count){
+        if(applied_scale<=100)return 0;
+        int slot=ui_table_add(&mobile_scouts_table,root,id,&(mobile_scouts_saved){.root=root,.id=id});
+        if(slot<0)return 0;
+        index=(unsigned)slot;mobile_scouts_saved *saved=&mobile_scouts[index];
         uint64_t labels[]={text,title},flow[]={text,content};
         for(unsigned i=0;i<2;++i){saved->wrap[i][0]=rdss(labels[i]+0x37c);saved->wrap[i][1]=rdss(labels[i]+0x380);
             saved->limit[i]=rd8(labels[i]+0x384);saved->ignore[i]=rd32(flow[i]+0x1e0)&4;}
         for(unsigned i=0;i<9;++i){saved->actual[i][0]=rdss(nodes[i]+0x100);saved->actual[i][1]=rdss(nodes[i]+0x104);}
     }
-    mobile_scouts_saved *saved=&mobile_scouts[index];
+    mobile_scouts_saved *saved=&mobile_scouts[index];ui_table_touch(&mobile_scouts_table,index,root);
     if(applied_scale<=100){
         if(saved->active){
             uint64_t labels[]={text,title},flow[]={text,content};
@@ -911,13 +1043,12 @@ static void viewport_decoration(CPU *cpu,uint64_t node,float width,float height)
     unsigned photo_fade=(!strcmp(name,"darken_lefttop")||!strcmp(name,"darken_rightbottom"));
     if(photo_fade&&applied_scale>100&&phone_ui_fix(PHONE_FIX_PHOTO)&&law_photo_family(node)==2)return;
     if((strstr(name,"BACKGROUND")||strstr(name,"DARKEN")||strstr(name,"darken")||strstr(name,"BLACK"))&&rd64(node)!=GVA(0x141D796F8)){
-        uint32_t background_id=rd32(node+0x1e4);int found=ui_index_find(background_index,1023u,node,background_id);
-        unsigned i=found>=0?(unsigned)found:background_count;
-        if(i==background_count&&i<512&&(rdss(node+0x210)>=1200||photo_fade)){
-            backgrounds[i].node=node;backgrounds[i].id=background_id;backgrounds[i].axes=rdss(node+0x214)>=700?3:1;
-            ui_index_add(background_index,1023u,node,background_id,(int)i);++background_count;
+        uint32_t background_id=rd32(node+0x1e4);int i=ui_table_find(&background_table,node,background_id);
+        if(i<0&&(rdss(node+0x210)>=1200||photo_fade)){
+            __typeof__(*backgrounds) entry={node,background_id,rdss(node+0x214)>=700?3:1};
+            i=ui_table_add(&background_table,node,background_id,&entry);
         }
-        if(i<background_count)background=backgrounds[i].axes;
+        if(i>=0)background=backgrounds[i].axes;
     }
     unsigned sequel=strstr(name,"Sequel_splash_illustration")!=NULL;
     if(!logo&&!header&&!background&&!sequel)return;
@@ -1129,17 +1260,14 @@ typedef struct {
     unsigned shifted,padded;
 } ui_row_saved;
 static ui_row_saved ui_row_nodes[4096];
-static ui_index_slot ui_row_index[8192];
-static unsigned ui_row_count,ui_row_logged,ui_row_touched;
+UI_TABLE(ui_row_table,"rows",ui_row_nodes,NULL);
+static unsigned ui_row_logged,ui_row_touched;
 
 static ui_row_saved *ui_row_remember(uint64_t node,unsigned create){
     uint32_t id=rd32(node+0x1e4);
-    int i=ui_index_find(ui_row_index,8191,node,id);
-    if(i>=0)return &ui_row_nodes[i];
-    if(!create||ui_row_count==4096)return NULL;
-    i=(int)ui_row_count++;
-    ui_index_add(ui_row_index,8191,node,id,i);
-    return &ui_row_nodes[i];
+    int i=ui_table_find(&ui_row_table,node,id);
+    if(i<0&&create)i=ui_table_add(&ui_row_table,node,id,NULL);
+    return i<0?NULL:&ui_row_nodes[i];
 }
 
 static unsigned ui_row_applied(uint64_t node,unsigned row){
@@ -1194,7 +1322,7 @@ static void ui_row_rebuild(CPU *cpu,uint64_t node,float size,float wrap,float he
     call_value(cpu,UINT64_C(0x140FB3C50),node,0);
     wrss(node+0x3a0,size);
     wrss(node+0x37c,wrap);wrss(node+0x380,height);wr8(node+0x384,limit);
-    call_value(cpu,UINT64_C(0x140FB4090),node,0);
+    call_value(cpu,UINT64_C(0x140FB4090),node,0);++phone_fix_layouts;
 }
 
 /* +0x4d0/+0x4d4 are native measured ink extents. For fixed regions fit within the authored
@@ -1314,7 +1442,7 @@ static void ui_row_apply_text(CPU *cpu,uint64_t node,const char *name,unsigned s
 #endif
     if(type!=GVA(0x141DED7D8))return;
 #if FP_UI_ROW_01
-    if(ROW_HAS(1)&&ROW_NAME("TECH_NAME")&&ROW_IN("TECHTREE"))
+    if(ROW_HAS(1)&&ROW_NAME("TECH_NAME")&&ROW_IN("TECHTREE")&&!(ROW_ON(1)&&phone_fix_text_settled(node)))
         ROW_TEXT(1,23,ROW_WRAP,12,36);
 #endif
 #if FP_UI_ROW_02
@@ -1523,11 +1651,57 @@ static void ui_row_hope_clamp(CPU *cpu,uint64_t node,unsigned enabled){
 }
 #endif
 
+/* A panel closed with an animation keeps its hidden flag (+0x1e0 bit 2) clear, so the walks still went through it: the
+ * closed technology tree cost 9 % of all cycles. UIElement::SetShown (140EF5520, on this thread) sets +0x270 bit 1
+ * first of all and clears it when the closing animation starts; at the end of that animation the engine's queue sets
+ * +0x30 bit 2 (140F9F330). Only both together mean closed: scroll bars are drawn with +0x270 bit 1 clear.
+ * What we set stays on the widgets, and the pass before the first drawn frame sees +0x270 already set. Some recipes need
+ * the queue's answer to the pass before, so a panel is still laid out for some passes after it closed and after a change
+ * of scale, canvas, masks or language (the text of its title). */
+enum{UI_CLOSED_SETTLE=12};
+typedef struct {uint64_t masks,title;unsigned scale,requested,rows,mode;float width,height;} ui_closed_key;
+typedef struct {uint64_t node;uint32_t id;unsigned pass,left,skip,state;ui_closed_key key;} ui_closed_panel;
+static ui_closed_panel ui_closed_panels[16];
+static unsigned ui_closed_next,ui_closed_logged,ui_closed_mode=1; /* debug.fp.ui_closed: 0 = as in 0.5.1-dev, 1 = skip (default), 2 = and log */
+static unsigned ui_panel_closed(uint64_t node){
+    if(!ui_closed_mode)return 0;
+    unsigned closed=!(rd8(node+0x270)&1)&&(rd32(node+0x30)&2);
+    uint32_t id=rd32(node+0x1e4);ui_closed_panel *panel=NULL;
+    for(unsigned i=0;i<16&&!panel;++i)if(ui_closed_panels[i].node==node&&ui_closed_panels[i].id==id)panel=&ui_closed_panels[i];
+    if(!panel){
+        if(!closed)return 0;
+        panel=&ui_closed_panels[ui_closed_next++&15];*panel=(ui_closed_panel){.node=node,.id=id,.left=UI_CLOSED_SETTLE};
+    }
+    if(panel->pass==ui_pass)return panel->skip; /* the queue may answer between two walks of one pass */
+    panel->pass=ui_pass;
+    uint64_t title=law_photo_child(node,"ANI");title=title?law_photo_child(title,"top"):0;title=title?law_photo_child(title,"TITLE"):0;
+    ui_closed_key key={.masks=phone_ui_disabled(),.title=title&&rd64(title)==GVA(0x141DED7D8)?rd64(title+0x3e8):0,.scale=applied_scale,
+        .requested=(unsigned)fp_port_setting_get(FP_SETTING_UI_SCALE),.rows=ui_rows_enabled(),.mode=switch_mode,
+        .width=rdss(GVA(0x142980E60)),.height=rdss(GVA(0x142980E64))};
+    if(!closed||memcmp(&panel->key,&key,sizeof(key))){panel->key=key;panel->left=UI_CLOSED_SETTLE;}
+    panel->skip=closed&&!panel->left;if(closed&&panel->left)--panel->left;
+    return panel->skip;
+}
+/* Mode 2: when the state of a panel seen in this pass changes, before (B) or during (A) native EC7240. */
+static void ui_closed_log(const char *tag){
+    for(unsigned i=0;i<16;++i){
+        ui_closed_panel *panel=&ui_closed_panels[i];if(!panel->node||panel->pass!=ui_pass)continue;
+        unsigned state=(rd8(panel->node+0x270)&1)|(rd32(panel->node+0x30)&2)|(rd32(panel->node+0x1e0)&2)<<1|panel->skip<<3;
+        if(state==panel->state)continue;
+        const char *name=law_photo_name(panel->node);
+        fprintf(stderr,"FP_UI_CLOSED %s pass=%u panel=%s shown=%u hidden=%u flag=%u skip=%u t=%llu\n",tag,ui_pass,name?name:"",state&1,state>>1&1,
+            state>>2&1,state>>3,(unsigned long long)monotonic_ns()/1000);
+        panel->state=state;
+    }
+}
+
 static void ui_rows_walk(CPU *cpu,uint64_t node,unsigned scope,unsigned enabled,unsigned depth,unsigned *budget){
     if(!node||depth>32||!*budget||(rd32(node+0x1e0)&2))return;
     --*budget;
     const char *name=law_photo_name(node);
     unsigned panel=ui_row_panel(name);
+    /* Not the law book: its recipe (law_photo_layout) still runs while it is closed and must see the rows' font. */
+    if((panel&UI_ROW_BIT(1))&&ui_panel_closed(node))return; /* technology tree */
     scope|=panel;
     unsigned applicable=scope&(enabled|ui_row_touched);
     if(applicable)ui_row_apply_text(cpu,node,name?name:"",applicable,enabled);
@@ -1762,7 +1936,7 @@ void fp_mobile_ui_position(CPU *cpu,void (*original)(CPU*)) {
     if(node_name&&!strcmp(node_name,"HEADER_LAYOUT")&&cpu->rdx
        &&fp_port_setting_get(FP_SETTING_UI_SCALE)>100&&phone_ui_fix(PHONE_A_U29)
        &&law_photo_ancestor(node,"EXT_SCENARIOS_PANEL")){
-        int i=ui_index_find(mobile_layout_index,8191u,node,rd32(node+0x1e4));
+        int i=ui_table_find(&layout_table,node,rd32(node+0x1e4));
         if(i>=0){float position[4];uint64_t input=cpu->rdx;
             memcpy(position,(void*)(uintptr_t)input,16);
             position[0]=mobile_layouts[i].x-50;position[1]=mobile_layouts[i].y+25;
@@ -1817,7 +1991,7 @@ void fp_mobile_ui_position(CPU *cpu,void (*original)(CPU*)) {
     if(inside_original_dialog(node)){original(cpu);return;}
     pthread_mutex_lock(&input_mutex);
     {
-        int i=ui_index_find(docked_index,8191u,node,rd32(node+0x1e4));
+        int i=ui_table_find(&docked_table,node,rd32(node+0x1e4));
         if(i>=0){adapted=1;mobile_docked[i].y=rdss(cpu->rdx+4);}
     }
     pthread_mutex_unlock(&input_mutex);
@@ -2156,7 +2330,7 @@ static void prepare_canvas(CPU *cpu,uint64_t node,unsigned depth,unsigned parent
     if(rd32(node+0x1e0)&2)return;
     --*budget;
     {
-        int docked=ui_index_find(docked_index,8191u,node,rd32(node+0x1e4));
+        int docked=ui_table_find(&docked_table,node,rd32(node+0x1e4));
         if(docked>=0)mobile_docked[docked].seen=ui_pass;
     }
     unsigned dock=rd32(node+0x138),anchors=rd32(node+0x13c);
@@ -2330,6 +2504,7 @@ static void prepare_canvas(CPU *cpu,uint64_t node,unsigned depth,unsigned parent
         float position[4]={0,height,0,1};call(cpu,UINT64_C(0x140EC3FD0),node,position,0,0,0);
     }
     if(node_name&&!strcmp(node_name,"EXT_TECHNOLOGY_PANEL")){
+        if(ui_panel_closed(node))return;
         technology_contents(cpu,node,0,budget,width,height);if(applied_scale>100)return;
     }
     if(original_dialog(node)&&rdss(node+0x210)>0&&rdss(node+0x214)>0){
@@ -2458,19 +2633,20 @@ static void prepare_canvas(CPU *cpu,uint64_t node,unsigned depth,unsigned parent
     }
     {
         uint32_t node_id=rd32(node+0x1e4);
-        int partial=ui_index_find(partial_index,1023u,node,node_id);
+        int partial=ui_table_find(&partial_table,node,node_id);
         if(partial>=0)canvas=partial_canvases[partial].axes;
-        if(ui_index_find(scaled_index,1023u,node,node_id)>=0)canvas=3;
+        if(ui_table_find(&scaled_table,node,node_id)>=0)canvas=3;
     }
     if(fabsf(rdss(node+0x210)-1280)<.01f||fabsf(rdss(node+0x210)-width)<.01f
        ||((parent_canvas&1)&&(dock==1||dock==4||dock==5)))canvas|=1;
     if(fabsf(rdss(node+0x214)-720)<.01f||fabsf(rdss(node+0x214)-height)<.01f
        ||((parent_canvas&2)&&(dock==2||dock==3||dock==5)))canvas|=2;
     if(parent_canvas&&canvas&&canvas!=3){
-        uint32_t partial_id=rd32(node+0x1e4);int partial=ui_index_find(partial_index,1023u,node,partial_id);
-        unsigned i=partial>=0?(unsigned)partial:partial_count;
-        if(i==partial_count&&i<512){partial_canvases[i].node=node;partial_canvases[i].id=partial_id;partial_canvases[i].axes=canvas;
-            ui_index_add(partial_index,1023u,node,partial_id,(int)i);++partial_count;}
+        uint32_t partial_id=rd32(node+0x1e4);
+        if(ui_table_find(&partial_table,node,partial_id)<0){
+            __typeof__(*partial_canvases) entry={node,partial_id,canvas};
+            ui_table_add(&partial_table,node,partial_id,&entry);
+        }
         float size[4];memcpy(size,(void*)(uintptr_t)(node+0x210),16);
         if(canvas&1)size[0]=width;
         if(canvas&2)size[1]=height;
@@ -2496,20 +2672,16 @@ static void prepare_canvas(CPU *cpu,uint64_t node,unsigned depth,unsigned parent
     if(parent_canvas){
         if(canvas==3&&dock!=5){
             pthread_mutex_lock(&input_mutex);
-            uint32_t docked_id=rd32(node+0x1e4);int docked=ui_index_find(docked_index,8191u,node,docked_id);
-            unsigned i=docked>=0?(unsigned)docked:mobile_docked_count;
-            if(i==mobile_docked_count&&i<4096){
-                mobile_docked[i].node=node;mobile_docked[i].id=docked_id;
-                mobile_docked[i].y=rdss(node+0xc4);
-                mobile_docked[i].translated=rd64(node)==GVA(0x141D796F8)?1:0;
-                mobile_docked[i].seen=ui_pass;
-                ui_index_add(docked_index,8191u,node,docked_id,(int)i);
-                ++mobile_docked_count;
+            uint32_t docked_id=rd32(node+0x1e4);
+            if(ui_table_find(&docked_table,node,docked_id)<0){
+                __typeof__(*mobile_docked) entry={.node=node,.id=docked_id,.y=rdss(node+0xc4),
+                    .translated=rd64(node)==GVA(0x141D796F8)?1:0,.seen=ui_pass};
+                ui_table_add(&docked_table,node,docked_id,&entry);
             }
             pthread_mutex_unlock(&input_mutex);
             call_value(cpu,UINT64_C(0x140EC39C0),node,5);
         }
-        else if(!header&&!rotated&&!canvas&&!dock&&(((parent_canvas&1)&&!(anchors&6))||((parent_canvas&2)&&!(anchors&9)))){
+        else if(!header&&!rotated&&!canvas&&!dock&&!small_event_child(node)&&(((parent_canvas&1)&&!(anchors&6))||((parent_canvas&2)&&!(anchors&9)))){
             float x=rdss(node+0xc0)+rdss(node+0xd0)+rdss(node+0x100)*rdss(node+0xf0)*.5f;
             float y=rdss(node+0xc4)+rdss(node+0xd4)+rdss(node+0x104)*rdss(node+0xf4)*.5f;
             if(rd64(node)==GVA(0x141D78A60)&&fabsf(rdss(node+0x210)-64)<.01f&&rd64(node+0x220)){
@@ -2540,16 +2712,12 @@ static void prepare_canvas(CPU *cpu,uint64_t node,unsigned depth,unsigned parent
     if(!header&&!rotated&&parent_canvas&&!canvas&&!dock&&rd64(node+0x220)&&rdss(node+0xf0)>0&&rdss(node+0xf4)>0
        &&(!rd64(node+0x230)||rd64(rd64(node+0x230))!=GVA(0x141DA74C8))
        &&(rd64(node)==GVA(0x141D78A60)||rd64(node)==GVA(0x141DE0A48))){
-        uint32_t id=rd32(node+0x1e4);int fitted=ui_index_find(fitted_index,2047u,node,id);
-        unsigned i=fitted>=0?(unsigned)fitted:fitted_count;
-        pthread_mutex_lock(&input_mutex);
-        if(i==fitted_count&&i<1024){
-            fitted_panels[i].node=node;fitted_panels[i].id=id;
-            fitted_panels[i].x=rdss(node+0xf0);fitted_panels[i].y=rdss(node+0xf4);
-            ui_index_add(fitted_index,2047u,node,id,(int)i);++fitted_count;
+        uint32_t id=rd32(node+0x1e4);int i=ui_table_find(&fitted_table,node,id);
+        if(i<0){
+            __typeof__(*fitted_panels) entry={node,id,rdss(node+0xf0),rdss(node+0xf4)};
+            i=ui_table_add(&fitted_table,node,id,&entry);
         }
-        pthread_mutex_unlock(&input_mutex);
-        if(i<1024){
+        if(i>=0){
             float sx=fitted_panels[i].x,sy=fitted_panels[i].y,w=rdss(node+0x100),h=rdss(node+0x104);
             float fit=1;
             if(w*sx>width-16)fit=fminf(fit,(width-16)/(w*sx));
@@ -2723,6 +2891,26 @@ static void subtitle_scale(CPU *cpu){
 }
 
 static unsigned phone_layout_depth;
+static ui_table *const ui_tables[]={&ui_row_table,&layout_table,&docked_table,&fitted_table,&partial_table,&scaled_table,
+    &background_table,&phone_font_table,&technology_table,&selection_text_table,&selection_flow_table,&selection_child_table,
+    &selection_close_table,&phone_table_table,&phone_flow_table,&phone_b_table_table,&mobile_hidden_table,&mobile_scouts_table,
+    &technology_focus_table,&law_photo_camera_table,&phone_review_table};
+static void ui_tables_sweep(void){
+    if(!ui_tables_mode||ui_tables_mode==3)return;
+    pthread_mutex_lock(&input_mutex);
+    for(unsigned n=0;n<sizeof(ui_tables)/sizeof(*ui_tables);++n)ui_table_sweep(ui_tables[n]);
+    pthread_mutex_unlock(&input_mutex);
+}
+static void ui_tables_log(void){
+    char line[1600];int length=0;
+    for(unsigned n=0;n<sizeof(ui_tables)/sizeof(*ui_tables);++n){ui_table *t=ui_tables[n];
+        unsigned used=0,gone=0,unheld=0;
+        for(unsigned i=0;i<t->count;++i)if(t->owners[i].node){++used;
+            if(!t->owners[i].handle)++unheld;else if(!rd64(t->owners[i].handle))++gone;}
+        length+=snprintf(line+length,sizeof(line)-(size_t)length," %s=%u/%u/%u/%u",t->name,used,gone,unheld,t->dropped);
+    }
+    fprintf(stderr,"FP_UI_TABLES pass=%u%s\n",ui_pass,line); /* used, of these gone, without a handle; dropped so far */
+}
 static void mobile_ui_before(CPU *cpu) {
     intro_videos(cpu->rcx);
     subtitle_scale(cpu);
@@ -2752,10 +2940,10 @@ static void mobile_ui_before(CPU *cpu) {
         phone_review_screen_id=phone_review_screen?rd32(screen+0x1e4):0;
     }
     if(rd8(screen+0x2d5))return;
-    if(!phone_review_in_layout&&!law_photo_placing&&phone_layout_depth==1)phone_layout_collect(screen);
+    if(!phone_review_in_layout&&!law_photo_placing&&phone_layout_depth==1){phone_layout_collect();ui_tables_sweep();}
     unsigned budget=50000;
     ++ui_pass;
-    if(!phone_review_in_layout&&phone_review_screen){unsigned review_restore_budget=50000;phone_review_restore(cpu,screen,0,&review_restore_budget);}
+    if(!phone_review_in_layout&&phone_review_screen)phone_review_release(cpu,screen);
     unsigned rows=ui_rows_enabled();
     if(rows||ui_row_touched){
         unsigned proposal_budget=24000;
@@ -2765,29 +2953,26 @@ static void mobile_ui_before(CPU *cpu) {
     switch_mode=frostpunk_switch_ui();
     atomic_store(&switch_available,switch_mode&&camera_available&&!building_available&&!road_available&&!phone_hud_covered&&!pause_menu_visible&&!atomic_load(&switch_modal_visible));
     if(!atomic_load(&switch_available))atomic_store(&switch_menu,0);
-    if(switch_mode||fp_port_setting_get(FP_SETTING_UI_SCALE)>100||mobile_docked_count||fitted_count||mobile_layout_count||phone_review_count)prepare_canvas(cpu,screen,0,0,&budget);
+    if(switch_mode||fp_port_setting_get(FP_SETTING_UI_SCALE)>100||docked_table.count||fitted_table.count||layout_table.count||phone_review_table.count)prepare_canvas(cpu,screen,0,0,&budget);
     unsigned count=0;
     for(uint64_t root=rd64(screen+0x220);root&&count++<512;root=rd64(root+0x240)){
         if(original_dialog(root))continue;
         uint32_t id=rd32(root+0x1e4);
-        if(ui_index_find(scaled_index,1023u,root,id)<0){
-            if(fabsf(rdss(root+0x210)-1280)>.01f||fabsf(rdss(root+0x214)-720)>.01f||scaled_count==512)continue;
-            scaled_roots[scaled_count].root=root;scaled_roots[scaled_count].id=id;
-            ui_index_add(scaled_index,1023u,root,id,(int)scaled_count);++scaled_count;
+        if(ui_table_find(&scaled_table,root,id)<0){
+            if(fabsf(rdss(root+0x210)-1280)>.01f||fabsf(rdss(root+0x214)-720)>.01f)continue;
+            __typeof__(*scaled_roots) entry={root,id};
+            if(ui_table_add(&scaled_table,root,id,&entry)<0)continue;
         }
         float size[4]={rdss(GVA(0x142980E60)),rdss(GVA(0x142980E64)),0,0};
         if(fabsf(rdss(root+0x210)-size[0])>.01f||fabsf(rdss(root+0x214)-size[1])>.01f)
             call(cpu,UINT64_C(0x140EC4C70),root,size,0,0,0);
     }
-    for(unsigned i=0;i<mobile_docked_count;++i){
-        uint64_t node=0;float y=0;
-        pthread_mutex_lock(&input_mutex);
+    for(unsigned i=0;i<docked_table.count;++i){
         // Historical screens may already be freed; only queue changes for this live tree.
-        if(mobile_docked[i].seen==ui_pass&&mobile_docked[i].translated&&mobile_docked[i].scale!=applied_scale){
-            node=mobile_docked[i].node;y=mobile_docked[i].y;mobile_docked[i].scale=applied_scale;
-        }
-        pthread_mutex_unlock(&input_mutex);
-        if(node){float position[4]={0,y,0,1};call(cpu,UINT64_C(0x140EC3FD0),node,position,0,0,0);}
+        if(mobile_docked[i].seen!=ui_pass||!mobile_docked[i].translated||mobile_docked[i].scale==applied_scale)continue;
+        pthread_mutex_lock(&input_mutex);float position[4]={0,mobile_docked[i].y,0,1};pthread_mutex_unlock(&input_mutex); /* the queue thread notes y */
+        mobile_docked[i].scale=applied_scale;
+        call(cpu,UINT64_C(0x140EC3FD0),mobile_docked[i].node,position,0,0,0);
     }
     general_fixes(cpu,screen);
     /* Complete the guarded phone layout before native EC7240 consumes it.
@@ -2796,32 +2981,80 @@ static void mobile_ui_before(CPU *cpu) {
     if(!phone_review_in_layout&&phone_review_screen==screen){
         phone_review_in_layout=1;phone_review_apply(cpu,screen,0);phone_review_in_layout=0;
     }
+    phone_resident_screen(cpu,screen);
     // Menus keep updating while the gameplay camera is suspended.
     pthread_mutex_lock(&input_mutex);snapshot_ui();pthread_mutex_unlock(&input_mutex);
     law_photo_actions(cpu);
 }
 
+static unsigned phone_ui_hold=1;
+/* debug.fp.ui_walk, live: 0 = as in 0.5.1-dev, 1 = short ways and one mask a pass (default), 2 = compare the ways,
+ * 3 = only the short ways, 4 = only the one mask. */
+static void phone_ui_walk_poll(void){
+    static unsigned polls;
+#ifdef __ANDROID__
+    if(!(polls++&31)){
+        char property[PROP_VALUE_MAX]={0};unsigned mode=1;
+        if(__system_property_get("debug.fp.ui_walk",property)>0&&property[0]>='0'&&property[0]<='4'&&!property[1])mode=(unsigned)(property[0]-'0');
+        phone_ui_hold=mode==1||mode==2||mode==4;phone_review_walk_mode=mode==4?0:mode==3?1:mode;
+        if(property[0]&&(polls&1023)==1)fprintf(stderr,"FP_UI_WALK mode=%u short=%u complete=%u owned=%u left=%u ways=%u\n",mode,phone_review_short_walks,
+            phone_review_full_walks,phone_review_owned,phone_review_left,phone_review_path_count);
+    }
+#else
+    (void)polls;
+#endif
+}
+static void ui_tables_poll(void){
+#ifdef __ANDROID__
+    static unsigned polls;
+    if(polls++&31)return;
+    char property[PROP_VALUE_MAX]={0};__system_property_get("debug.fp.ui_tables",property);
+    ui_tables_mode=property[0]>='0'&&property[0]<='3'&&!property[1]?(unsigned)(property[0]-'0'):1;
+    if(ui_tables_mode>=2&&!(polls>>5&7))ui_tables_log();
+#endif
+}
+static void ui_closed_poll(void){
+#ifdef __ANDROID__
+    static unsigned polls;
+    if(polls++&31)return;
+    char property[PROP_VALUE_MAX]={0};__system_property_get("debug.fp.ui_closed",property);
+    ui_closed_mode=property[0]>='0'&&property[0]<='2'&&!property[1]?(unsigned)(property[0]-'0'):1;
+#endif
+}
+/* Around each of our two passes: the mask is read once, then kept to the end of the pass. */
+static void phone_ui_hold_mask(void){phone_ui_held=0;phone_ui_disabled();phone_ui_held=phone_ui_hold;}
 void fp_mobile_ui_before(CPU *cpu){
     atomic_store(&phone_review_dim_enabled,fp_port_setting_get(FP_SETTING_UI_SCALE)>100
         &&phone_ui_fix(0x40u)&&(phone_review_mask()&0x20));
     ++phone_fix_pass;++phone_ui_depth;
     uint64_t screen=cpu->rcx;
+    phone_ui_walk_poll();ui_closed_poll();ui_tables_poll();phone_ui_hold_mask();
+    CPU *outer=ui_table_cpu;ui_table_cpu=cpu;
+    unsigned pass=ui_pass;
     ++phone_layout_depth;mobile_ui_before(cpu);--phone_layout_depth;
-    phone_fix_snapshot_text(cpu);
+    phone_fix_snapshot_text(cpu);phone_ui_held=0;ui_table_cpu=outer;
     if(phone_pin_trace)phone_pin_trace_log("B",screen,0);
+    ui_closed_logged=ui_closed_mode==2&&ui_pass!=pass; /* without a pass of ours the noted panel may be gone */
+    if(ui_closed_logged)ui_closed_log("B");
 }
 
 /* Repair modal positions written during native EC7240. Readability was already
  * applied before it consumed the layout; constructors/callbacks do not run this pass. */
-void fp_mobile_ui_after(CPU *cpu,uint64_t screen){
+static void mobile_ui_after(CPU *cpu,uint64_t screen){
+    if(ui_closed_logged)ui_closed_log("A");
     if(phone_pin_trace)phone_pin_trace_log("A",screen,0);
     phone_fix_reassert(cpu);
+    phone_resident_screen(cpu,screen);
     if(phone_ui_depth)--phone_ui_depth;
     if(phone_review_in_layout||screen!=phone_review_screen||!phone_review_screen_ready(screen)
        ||rd32(screen+0x1e4)!=phone_review_screen_id)return;
     phone_review_screen=0;
     phone_review_in_layout=1;phone_review_apply(cpu,screen,1);phone_review_in_layout=0;
     pthread_mutex_lock(&input_mutex);snapshot_ui();pthread_mutex_unlock(&input_mutex);
+}
+void fp_mobile_ui_after(CPU *cpu,uint64_t screen){
+    CPU *outer=ui_table_cpu;ui_table_cpu=cpu;
+    phone_ui_hold_mask();mobile_ui_after(cpu,screen);phone_ui_held=0;ui_table_cpu=outer;
 }
 
 static void dump_ui(FILE *file,uint64_t node,unsigned depth,unsigned *budget) {
@@ -2844,7 +3077,7 @@ static void dump_ui(FILE *file,uint64_t node,unsigned depth,unsigned *budget) {
     if(name&&!strcmp(name,"ACTIVATE_SOCIOTECH_BUTTON")){
         uint64_t object=mobile_button_controller(node,UINT64_C(0x141A5FBB0));
         fprintf(file,"\tLAWSTATE\t%u\t%llx\t%u\t%u\t%llx\t%.6f",rd32(node+0x270),
-            (unsigned long long)object,object?rd32(object+0xd0):0,law_photo_camera_count,
+            (unsigned long long)object,object?rd32(object+0xd0):0,law_photo_camera_table.count,
             (unsigned long long)law_photo_touch_controller,law_photo_empty_left);
     }
     fprintf(file,"\talpha=%.6f\tstate30=%08x\tstate34=%08x\tstate270=%08x",
@@ -2893,9 +3126,9 @@ static void snapshot_ui(void) {
     memset(switch_targets,0,sizeof(switch_targets));
     construction_close_target=0;construction_open=0;
     law_photo_touch_reset();
-    pause_menu_visible=0;
+    pause_menu_visible=main_menu_visible=main_menu_page_visible=moving_screen_visible=city_menu_visible=city_screen_visible=0;
     rectangle_count=0;time_rectangle_valid=0;time_rectangle=(touch_rect){1,1,0,0};
-    if(!list||count>20000){atomic_store(&switch_modal_visible,0);return;}
+    if(!list||count>20000){atomic_store(&switch_modal_visible,0);atomic_store(&picture_still_ns,0);return;}
     FILE *dump=NULL;
 #ifdef __ANDROID__
     /* Diagnostic dump request: polled every 64th snapshot (two snapshots per frame) instead of
@@ -2961,6 +3194,14 @@ static void snapshot_ui(void) {
                 if(rd32(ancestor+0x1e0)&2)break;
             if(!ancestor)pause_menu_visible=1;
         }
+        if(control_name&&control_name[0]=='E'&&!strcmp(control_name,"EXT_MAIN_MENU_PANEL"))main_menu_visible|=ui_shown_chain(control)?3u:ui_visible_chain(control)?2u:4u;
+        if(control_name&&control_name[0]=='E'&&!main_menu_page_visible&&main_menu_page(control_name))main_menu_page_visible=ui_shown_chain(control);
+        if(control_name&&control_name[0]=='E'&&!moving_screen_visible&&moving_screen(control_name))moving_screen_visible=ui_shown_chain(control);
+        if(control_name&&control_name[0]=='E'&&!city_menu_visible&&!strcmp(control_name,"EXT_TECHNOLOGY_PANEL"))city_menu_visible=ui_shown_chain(control);
+        if(control_name&&control_name[0]=='E'&&!city_screen_visible&&!strcmp(control_name,"EXT_INGAME_MENU_SAVEGAME_PANEL"))city_screen_visible=ui_shown_chain(control);
+        /* The panel of the photo mode takes no input and is not in this list; its button that hides the sliders is. */
+        if(control_name&&control_name[0]=='T'&&!city_screen_visible&&!strcmp(control_name,"TOGGLE_BUTTON"))
+            city_screen_visible=ui_shown_chain(control)&&law_photo_ancestor(control,"EXT_PHOTO_MODE_PANEL");
         if(control_name&&control_name[0]=='A'&&(!strcmp(control_name,"ARROW_LEFT")||!strcmp(control_name,"ARROW_RIGHT"))&&arrow_count<256&&ui_visible_chain(control)){
             uint64_t slider=rd64(control+0x230),row=slider?rd64(slider+0x230):0;
             const char *name=row?(const char*)(uintptr_t)rd64(row+0x1d8):NULL;
@@ -3121,6 +3362,14 @@ static void snapshot_ui(void) {
         }
     }
     atomic_store(&switch_modal_visible,modal);
+    {   /* main_menu_visible: 1 shown, 2 laid out, 4 present but hidden */
+        unsigned loading=rd8(GVA(0x142982F8D)),city=city_still&&monotonic_ns()-city_seen_ns<UINT64_C(250000000);
+        unsigned still=!loading&&!moving_screen_visible&&((main_menu_visible&1u)||main_menu_page_visible||pause_menu_visible||city);
+        unsigned state=main_menu_visible|(pause_menu_visible?8u:0)|(city?16u:0)|(loading?32u:0)|(still?64u:0)|(main_menu_page_visible?128u:0)|(moving_screen_visible?256u:0);
+        static unsigned logged=~0u;
+        if(state!=logged){logged=state;fprintf(stderr,"FP_PICTURE_STILL still=%u menu=%u pause=%u city=%u loading=%u page=%u moving=%u\n",still,main_menu_visible,pause_menu_visible,city,loading,main_menu_page_visible,moving_screen_visible);}
+        atomic_store_explicit(&picture_still_ns,still?monotonic_ns():0,memory_order_relaxed);
+    }
     if(modal){atomic_store(&switch_menu,0);atomic_store(&switch_available,0);}
     construction_open=(construction_present&7u)!=0;
     gesture_touch_finish();
@@ -3134,7 +3383,7 @@ static void snapshot_ui(void) {
         fprintf(dump,"SNAPSHOT\t%u\t%u\t%u\t%u\n",count,used,rectangle_count,arrow_count);
         fprintf(dump,"LAW_TOUCH\t%llx\t%llx\t%u\t%.6f\t%u\t%u\n",
             (unsigned long long)law_photo_touch_controller,(unsigned long long)law_photo_touch_view,law_photo_touch_id,
-            law_photo_empty_left,law_photo_touch_button_count,law_photo_camera_count);
+            law_photo_empty_left,law_photo_touch_button_count,law_photo_camera_table.count);
         for(unsigned i=0;i<setting_target_count;++i){touch_rect r=setting_targets[i].bounds;
             fprintf(dump,"SWIPE\t%u\t%u\t%.5f\t%.5f\t%.5f\t%.5f\t%.5f\t%.5f\t%.5f\t%.5f\n",setting_targets[i].id,
                 setting_targets[i].enabled,r.left,r.top,r.right,r.bottom,setting_targets[i].x[0],setting_targets[i].y[0],setting_targets[i].x[1],setting_targets[i].y[1]);
@@ -3510,6 +3759,11 @@ void fp_mobile_camera_before(CPU *cpu) {
     if(time_state_valid){current_speed=0;
         if(!rd32(clock+0xc0)){float difference=INFINITY,value=rdss(clock+0xd0);
             for(unsigned i=0;i<3;++i){float d=fabsf(value-rdss(GVA(0x142B93B74)+i*4));if(d<difference){difference=d;current_speed=i+1;}}}}
+    {   static float rest[6];float camera[6]={0};
+        if(controller){memcpy(camera,(const void*)(uintptr_t)(controller+0x30),12);memcpy(camera+3,(const void*)(uintptr_t)(controller+0x160),12);}
+        city_still=controller&&time_state_valid&&!current_speed&&rdss(system+0x228)<=0&&!memcmp(rest,camera,sizeof(rest));
+        memcpy(rest,camera,sizeof(rest));city_seen_ns=monotonic_ns();city_camera_system=system;++city_updates;
+    }
     pthread_mutex_unlock(&input_mutex);
     if(time_state_valid&&speed>=0){
         if(speed>0)call_value(cpu,UINT64_C(0x141107DE0),time_system,(unsigned)speed-1);
@@ -3716,9 +3970,57 @@ void fp_mobile_camera_destroy(void) {
     construction_menu_aim=.5f;atomic_store(&construction_projected,0);
     aim_offset[0]=aim_offset[1]=0;aim_point[0]=aim_point[1]=.5f;
     street_detail_units=0;
-    painters=panels=0;building_gesture=0;pause_menu_visible=0;debug_ready_since=0;atomic_store(&debug_requested,0);
+    painters=panels=0;building_gesture=0;pause_menu_visible=main_menu_visible=main_menu_page_visible=moving_screen_visible=city_still=0;city_camera_system=0;atomic_store(&picture_still_ns,0);debug_ready_since=0;atomic_store(&debug_requested,0);
     memset(pending,0,sizeof(pending));
     pending_building_turn=0;
     pending_speed=-1;time_rectangle_valid=time_state_valid=0;
     pthread_mutex_unlock(&input_mutex);
+}
+#undef dispatch
+
+/* What the rule "may the city be reused in this frame" (city_reuse.h) needs from the game.  Game thread, after the updates of
+ * the frame and before the engine renders it: camera and clock are read here, not in the update, so a change counts at once. */
+void fp_mobile_city_facts(fp_city_facts *f){
+    static unsigned seen;
+    uint64_t system=city_camera_system,controller=system?rd64(system+0xa0):0,time_system=rd64(GVA(0x142B8D800)),clock=rd64(GVA(0x142B8B390));
+    unsigned updated=city_updates!=seen;seen=city_updates;
+    f->loading=rd8(GVA(0x142982F8D))!=0;
+    f->screen=moving_screen_visible||city_screen_visible||main_menu_visible||main_menu_page_visible;
+    f->menu=city_menu_visible;
+    if(!updated||!controller||!clock||!time_system||rd64(time_system)!=GVA(0x141E049B0))return;
+    f->city=1;
+    f->clock_stopped=rd32(clock+0xc0)!=0;
+    f->camera_busy=rdss(system+0x228)>0||rd64(system+0x230)!=0;
+    /* The building painter stays current after its building was placed or cancelled; without a preview it draws nothing. */
+    uint64_t painter=painters?rd64(painters+0x80):0;
+    f->tool=painter&&(rd64(painter)!=GVA(0x1421381E0)||rd64(painter+0x20));
+    f->map=atomic_load(&gate_map_active)!=0; /* its level is part of the state below */
+    /* Another mode than play (a timelapse has its own camera), or a running sequence. */
+    if(rd32(GVA(0x142B8B3D8))!=1||(int32_t)rd32(GVA(0x142A89768))>0)f->screen=1;
+    f->state[0]=rd32(clock+0xc0); /* how many ask for the stopped clock: an event over a paused city adds one */
+    const float *goal=(const float*)(uintptr_t)(controller+0x160);
+    f->state[4]=controller;f->state[5]=time_system;f->state[6]=rd64(time_system+0xb0);f->state[7]=rd64(clock+0xe0);
+    f->state[8]=(uint64_t)rd32(system+0x1F4)<<32|rd32(controller+0xa0);
+    uint64_t input=rd64(GVA(0x143FE8C40));
+    f->state[9]=(uint64_t)(input?rd32(input+0xA8):0)<<8|city_menu_visible<<1|(rd32(system+0x1f0)!=0);
+    /* What the camera entity hands to the renderer: position, rotation, projection and both matrices. */
+    uint64_t camera=rd64(system+0xa8);
+    if(!camera){f->city=0;return;}
+    const float *eye=(const float*)(uintptr_t)(camera+0x440),*view=(const float*)(uintptr_t)(camera+0x50),*projection=(const float*)(uintptr_t)(camera+0x150);
+    float reach=0;
+    for(unsigned i=0;i<3;++i){f->place[i]=eye[i];f->place[3+i]=goal[i];f->place[6+i]=view[12+i];reach+=(eye[i]-goal[i])*(eye[i]-goal[i]);}
+    f->reach=sqrtf(reach);
+    memcpy(f->turn,view,48);memcpy(f->turn+12,projection,64);memcpy(f->turn+28,eye+4,16);
+    f->state[26]=rd64(camera+0x460);
+    /* Selection, preselection and hover (outlines, range circles), overlays, weather, light of the day. */
+    uint64_t selection=rd64(GVA(0x143FED3A0)),overlays=rd64(GVA(0x143FEB188)),weather=rd64(GVA(0x143FBDBF8)),light=rd64(GVA(0x143FF2448));
+    if(selection){
+        unsigned selected=rd32(selection+0x2270),before=rd32(selection+0x2288);
+        f->state[31]=(uint64_t)selected<<32|before;
+        f->state[32]=(selected?rd64(rd64(selection+0x2268)):0)*31+(before?rd64(rd64(selection+0x2280)):0);
+        f->state[33]=rd64(selection+0x2298);
+    }
+    if(overlays){unsigned active=rd32(overlays+0xe0);f->state[34]=active;f->state[35]=active?rd64(rd64(overlays+0xd8)):0;}
+    if(weather){f->state[36]=rd64(weather+0x150)^rd64(weather+0x158)*3;f->state[37]=rd64(weather+0x160);}
+    if(light)f->state[38]=rd64(light+0x20F0);
 }

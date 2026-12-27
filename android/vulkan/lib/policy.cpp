@@ -58,6 +58,8 @@ void frame_stats(uint32_t mode) {
 bool Context::fp_skip_draw() {
     uint32_t role = shader_[PS] ? shader_[PS]->role : ROLE_NONE;
     if (role == ROLE_TONEMAP || role == ROLE_TONEMAP_OPAQUE) {
+        /* Effects of the photo mode blend onto the finished picture with the same shader: they are interface. */
+        if (!blend_ || !blend_->desc.RenderTarget[0].BlendEnable) city_scene();
         fp_mode_ = policy();
         fp_stage_ = 1;
         fp_mask_draws_ = 0;

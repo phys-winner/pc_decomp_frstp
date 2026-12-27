@@ -8,7 +8,7 @@ def game_contract(contract):
                 package=contract['package'],original_exe_sha256=contract['original_exe_sha256'],
                 files={name:{key:row[key] for key in ('bytes','sha256','kind','exact_size_required') if key in row}
                        for name,row in sorted(contract['files'].items())})
-    for name in ('optional_resources','storage','texture_conversion'):
+    for name in ('optional_files','optional_resources','storage','texture_conversion'):
         if name in contract: result[name] = contract[name]
     return result
 

@@ -22,6 +22,43 @@ def main():
     atomic_include = out / 'host-include'
     atomic_include.mkdir(exist_ok=True)
     (atomic_include / 'stdatomic.h').write_bytes((ROOT / 'tests/region_atomic_host.h').read_bytes())
+    (atomic_include / 'sys').mkdir(exist_ok=True)
+    (atomic_include / 'sched.h').write_text(r'''#pragma once
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+#define CPU_SETSIZE 1024
+typedef struct { uint64_t bits[CPU_SETSIZE/64]; } cpu_set_t;
+static inline void fixture_cpu_zero(cpu_set_t *s){memset(s,0,sizeof(*s));}
+static inline void fixture_cpu_set(unsigned c,cpu_set_t *s){if(c<CPU_SETSIZE)s->bits[c/64]|=UINT64_C(1)<<(c%64);}
+static inline int fixture_cpu_isset(unsigned c,const cpu_set_t *s){return c<CPU_SETSIZE&&(s->bits[c/64]>>(c%64)&1);}
+static inline int fixture_cpu_count(const cpu_set_t *s){int n=0;for(unsigned i=0;i<CPU_SETSIZE;i++)n+=fixture_cpu_isset(i,s);return n;}
+#define CPU_ZERO(s) fixture_cpu_zero(s)
+#define CPU_SET(c,s) fixture_cpu_set((c),(s))
+#define CPU_ISSET(c,s) fixture_cpu_isset((c),(s))
+#define CPU_COUNT(s) fixture_cpu_count(s)
+#define CPU_EQUAL(a,b) (memcmp((a),(b),sizeof(cpu_set_t))==0)
+int sched_getaffinity(int,size_t,cpu_set_t*);
+int sched_setaffinity(int,size_t,const cpu_set_t*);
+''', encoding='utf-8')
+    (atomic_include / 'unistd.h').write_text(r'''#pragma once
+#include <fcntl.h>
+#include <io.h>
+#include <stdint.h>
+#include <stddef.h>
+typedef int pid_t;
+#ifndef _SSIZE_T_DEFINED
+typedef intptr_t ssize_t;
+#define _SSIZE_T_DEFINED
+#endif
+#define F_OK 0
+static inline int access(const char *path,int mode){return _access(path,mode);}
+static inline pid_t getpid(void){return 1;}
+static inline pid_t gettid(void){return 1;}
+static inline int pipe(int fds[2]){return _pipe(fds,4096,_O_BINARY);}
+static inline int close(int fd){return _close(fd);}
+''', encoding='utf-8')
+    (atomic_include / 'sys/resource.h').write_text('#pragma once\n#define PRIO_PROCESS 0\nstatic inline int setpriority(int which,int who,int value){(void)which;(void)who;(void)value;return 0;}\n', encoding='utf-8')
     config = json.loads((ROOT / 'port.json').read_text())
     ndk = Path(config['android_sdk']) / 'ndk' / config['android_ndk_version']
     compiler = ndk / 'toolchains/llvm/prebuilt/windows-x86_64/bin/clang.exe'
@@ -35,6 +72,7 @@ def main():
 #include <stddef.h>
 #include <stdint.h>
 #include <stdatomic.h>
+#include "cpu64.h"
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
@@ -48,6 +86,8 @@ def main():
 static struct {uint64_t base;size_t bytes;} images[MODULE_CAPACITY];
 static size_t image_count;
 static _Thread_local uint32_t fixture_error;
+static uint64_t image_base;
+static size_t main_image_bytes;
 static void win64_set_error(uint32_t value){fixture_error=value;}
 '''
     extracted = preamble + block('typedef struct region {', 'static module modules[')
@@ -80,7 +120,9 @@ static void win64_set_error(uint32_t value){fixture_error=value;}
     def host_build(item, name):
         obj, exe = out / (name + '.obj'), out / (name + '.exe')
         run([compiler, '--target=x86_64-pc-windows-msvc', '-O2', '-std=c11',
-             '-I' + str(atomic_include), '-I' + str(out), '-I' + str(ROOT / 'tests'), '-Wno-deprecated-declarations',
+             '-I' + str(atomic_include), '-I' + str(out), '-I' + str(ROOT / 'tests'),
+             '-I' + str(ROOT / 'native/runtime64'), '-I' + str(ROOT / 'android/host'),
+             '-Wno-deprecated-declarations',
              '-c', item, '-o', obj])
         run([bins / 'link.exe', '/nologo', '/out:' + str(exe), obj,
              'libcmt.lib', 'oldnames.lib', 'kernel32.lib'])
@@ -104,7 +146,7 @@ static void win64_set_error(uint32_t value){fixture_error=value;}
     # Physical mutation sites must remain inside the exclusion boundary. Other
     # registered releases were audited to remove their region before OS release.
     kernel = (ROOT / 'android/host/win64_kernel.c').read_text()
-    if not ('win64_region_mutation_begin();\n        if(munmap(v->base,v->bytes))' in kernel and
+    if not ('win64_region_mutation_begin();\n        if(munmap(v->native_base,v->native_bytes))' in kernel and
             '*p=v->next;win64_region_remove(c->rcx);win64_region_mutation_end();' in kernel):
         raise ValueError('UnmapViewOfFile lost its physical mutation boundary')
     result = dict(success=True, host=host, independent_byte_oracle=reference,

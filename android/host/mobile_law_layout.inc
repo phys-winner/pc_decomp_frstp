@@ -50,13 +50,17 @@ typedef struct {
 } law_photo_saved;
 /* Stable pages keep returned baselines valid across nested native callbacks.
  * Hash tables grow at half load; revisiting recreated screens cannot exhaust a
- * fixed 2048-entry cache or consume the separate shared mobile_layout registry. */
+ * fixed 2048-entry cache or consume the separate shared mobile_layout registry.
+ * The queue thread searches them too (law_photo_position): an outgrown index or page list is left to it, not freed. All
+ * outgrown ones together are smaller than the present one. */
 typedef struct {
-    ui_index_slot *index,*identities;void **pages;
+    ui_index_slot *index;ui_table_owner *identities;void **pages;
     unsigned capacity,count,page_capacity,slots,next_free,added;
 } phone_layout_registry;
 static void *phone_layout_find(phone_layout_registry *r,uint64_t node,uint32_t id,size_t bytes){
-    int i=r->capacity?ui_index_find(r->index,r->capacity-1,node,id):-1;
+    unsigned capacity=__atomic_load_n(&r->capacity,__ATOMIC_ACQUIRE);
+    int i=capacity?ui_index_find(r->index,capacity-1,node,id):-1;
+    if(i>=0&&ui_table_cpu&&!r->identities[i].handle)r->identities[i].handle=ui_table_hold(node); /* noted outside a pass */
     return i<0?NULL:(char*)r->pages[(unsigned)i/128]+((unsigned)i%128)*bytes;
 }
 static void *phone_layout_add(phone_layout_registry *r,uint64_t node,uint32_t id,size_t bytes){
@@ -64,34 +68,41 @@ static void *phone_layout_add(phone_layout_registry *r,uint64_t node,uint32_t id
         if(r->capacity>UINT32_MAX/2)return NULL;
         unsigned capacity=r->capacity?r->capacity*2:512;
         ui_index_slot *index=calloc(capacity,sizeof(*index));if(!index)return NULL;
-        ui_index_slot *identities=realloc(r->identities,capacity/2*sizeof(*identities));
+        ui_table_owner *identities=realloc(r->identities,capacity/2*sizeof(*identities));
         if(!identities){free(index);return NULL;}
         memset(identities+r->capacity/2,0,(capacity-r->capacity)/2*sizeof(*identities));r->identities=identities;
         for(unsigned i=0;i<r->capacity;++i)if(r->index[i].node)
             ui_index_add(index,capacity-1,r->index[i].node,r->index[i].id,r->index[i].index);
-        free(r->index);r->index=index;r->capacity=capacity;
+        r->index=index;__atomic_store_n(&r->capacity,capacity,__ATOMIC_RELEASE);
     }
     unsigned slot=r->next_free;
     while(slot<r->slots&&r->identities[slot].node)++slot;
     unsigned page=slot/128;
     if(page>=r->page_capacity){
         unsigned capacity=r->page_capacity?r->page_capacity*2:4;
-        void **pages=realloc(r->pages,capacity*sizeof(*pages));if(!pages)return NULL;
-        memset(pages+r->page_capacity,0,(capacity-r->page_capacity)*sizeof(*pages));r->pages=pages;r->page_capacity=capacity;
+        void **pages=calloc(capacity,sizeof(*pages));if(!pages)return NULL;
+        if(r->pages)memcpy(pages,r->pages,r->page_capacity*sizeof(*pages));
+        __atomic_store_n(&r->pages,pages,__ATOMIC_RELEASE);r->page_capacity=capacity;
     }
     if(!r->pages[page]){r->pages[page]=calloc(128,bytes);if(!r->pages[page])return NULL;}
     void *result=(char*)r->pages[page]+(slot%128)*bytes;memset(result,0,bytes);
-    r->identities[slot]=(ui_index_slot){node,id,0};r->next_free=slot+1;
+    r->identities[slot]=(ui_table_owner){node,ui_table_cpu?ui_table_hold(node):0,id};r->next_free=slot+1;
     if(slot==r->slots)++r->slots;
     ui_index_add(r->index,r->capacity-1,node,id,(int)slot);++r->count;++r->added;return result;
 }
 static phone_layout_registry law_photo_registry;
-static unsigned law_photo_placing;
+static _Thread_local unsigned law_photo_placing; /* as phone_review_placing: not for the queue thread */
 static mobile_layout law_photo_original(uint64_t node);
 typedef struct {uint64_t object,view;uint32_t id,active,has_last;float initial[4],selected[4],viewport[4],last_law[4];} law_photo_camera_saved;
 static law_photo_camera_saved law_photo_cameras[16];
-static unsigned law_photo_camera_count;
-static ui_index_slot law_photo_camera_index[32];
+UI_LIST(law_photo_camera_table,"cameras",law_photo_cameras);
+static int law_photo_camera_find(uint64_t object,uint64_t view){
+    uint32_t id=rd32(view+0x1e4);
+    for(unsigned i=0;i<law_photo_camera_table.count;++i)if(law_photo_cameras[i].object==object&&law_photo_cameras[i].id==id){
+        ui_table_touch(&law_photo_camera_table,i,view);return (int)i;
+    }
+    return -1;
+}
 
 static const char *law_photo_name(uint64_t node){return (const char*)(uintptr_t)rd64(node+0x1d8);}
 
@@ -127,18 +138,15 @@ static void law_photo_camera_return(uint64_t object,law_photo_camera_saved *save
 static void law_photo_camera_cache(uint64_t object) {
     uint64_t reference=rd64(object+0xd8),view=reference?rd64(reference):0;
     if(!view||law_photo_family(view)!=1)return;
-    uint32_t id=rd32(view+0x1e4);int index=ui_index_find(law_photo_camera_index,31u,object,id);
+    uint32_t id=rd32(view+0x1e4);int index=law_photo_camera_find(object,view);
     if(index<0){
         // Controllers are normally initialized while loading still uses the desktop canvas.
         // Capture that baseline now, but apply mobile camera targets only after the scale increases.
-        if(law_photo_camera_count==16)return;
-        index=(int)law_photo_camera_count++;
-        law_photo_camera_saved *saved=&law_photo_cameras[index];
-        saved->object=object;saved->view=view;saved->id=id;
-        memcpy(saved->initial,(void*)(uintptr_t)(object+0x260),16);
-        memcpy(saved->selected,(void*)(uintptr_t)(object+0x270),16);
-        memcpy(saved->viewport,(void*)(uintptr_t)(object+0x280),16);
-        ui_index_add(law_photo_camera_index,31u,object,id,index);
+        law_photo_camera_saved saved={.object=object,.view=view,.id=id};
+        memcpy(saved.initial,(void*)(uintptr_t)(object+0x260),16);
+        memcpy(saved.selected,(void*)(uintptr_t)(object+0x270),16);
+        memcpy(saved.viewport,(void*)(uintptr_t)(object+0x280),16);
+        index=ui_table_add(&law_photo_camera_table,view,id,&saved);if(index<0)return;
     }
     law_photo_camera_saved *saved=&law_photo_cameras[index];
     unsigned state=rd32(object+0xd0);
@@ -171,7 +179,7 @@ static void law_photo_camera_cache(uint64_t object) {
 static void law_photo_camera_remember(CPU *cpu,uint64_t object) {
     uint64_t reference=rd64(object+0xd8),view=reference?rd64(reference):0,entries=rd64(object+0x1B0);
     if(!view||!entries||law_photo_no_law(object))return;
-    int slot=ui_index_find(law_photo_camera_index,31u,object,rd32(view+0x1e4));if(slot<0)return;
+    int slot=law_photo_camera_find(object,view);if(slot<0)return;
     CPU c=*cpu;c.rsp=(c.rsp-512)&~UINT64_C(15);c.rcx=object+0x1B0;c.rdx=object+0x1C8;
     push64(&c,UINT64_C(0xe5ee0010));dispatch(&c,UINT64_C(0x141A5ADB0));
     int32_t found=(int32_t)c.rax;
@@ -277,7 +285,7 @@ static void law_photo_touch_control(uint64_t node) {
     }
     if(!tree)return;
     uint32_t id=rd32(node+0x1e4);
-    for(unsigned i=0;i<law_photo_camera_count;++i){
+    for(unsigned i=0;i<law_photo_camera_table.count;++i){
         law_photo_camera_saved *saved=&law_photo_cameras[i];
         if(saved->view==node&&saved->id==id&&rd32(saved->object+0xd0)==2){
             law_photo_touch_bind(saved->object,node);break;
@@ -313,7 +321,7 @@ static void law_photo_actions(CPU *cpu) {
 }
 
 static mobile_layout law_photo_original(uint64_t node) {
-    int index=ui_index_find(mobile_layout_index,8191u,node,rd32(node+0x1e4));
+    int index=ui_table_find(&layout_table,node,rd32(node+0x1e4));
     if(index>=0)return mobile_layouts[index];
     law_photo_saved *saved=phone_layout_find(&law_photo_registry,node,rd32(node+0x1e4),sizeof(*saved));
     if(saved)return saved->base;
@@ -542,6 +550,11 @@ static int law_photo_layout(CPU *cpu,uint64_t node,float width,float height) {
         }
         else if(!strcmp(name,"HEADER")&&parent_name&&!strcmp(parent_name,"CATEGORIES_VIEW")){
             law_photo_place(cpu,node,0,height-60,width/1280,width/1280);  /* uniform: 0.5x0.6 stretched the caption */
+        } else if(!strcmp(name,"COOLDOWN_ACTIVE_TEXT")&&parent_name&&!strcmp(parent_name,"CONTENT")&&grandparent_name&&!strcmp(grandparent_name,"CATEGORIES_VIEW")){
+            /* "Wait ... before a new law" keeps its place right above the caption; its own y (614) is below a smaller canvas.
+             * The caption is 40 units tall around 14 units above the origin of HEADER. */
+            float factor=fminf(1,width/1280*1.5f),w=rdss(node+0x100),h=rdss(node+0x104);
+            if(w>0&&h>0)law_photo_place(cpu,node,(width-w*factor)*.5f,height-60-34*width/1280-h*factor,factor,factor);
         } else if(parent_name&&((!strcmp(name,"BACKGROUND")&&!strcmp(parent_name,"CATEGORIES_VIEW"))
                   ||(!strcmp(name,"DARK")&&!strcmp(parent_name,"TREE_VIEW"))
                   ||((!strcmp(name,"bg blur")||!strcmp(name,"BackgroundBrown")||!strcmp(name,"bg"))&&law_photo_ancestor(node,"background")))){

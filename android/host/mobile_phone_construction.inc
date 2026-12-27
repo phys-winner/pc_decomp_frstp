@@ -19,6 +19,7 @@ static void phone_construction_node(CPU *cpu,uint64_t node,const char *name){
         /* Expand the native tab clip upwards before moving its child panel back
          * to the same canvas origin. Otherwise the extra hit/paint area is masked. */
         uint64_t clip=rd64(node+0x230);float cr[4],cx,cy,nr[4],nx,ny;
+        phone_review_save(clip);phone_review_save(node); /* both as authored before they are measured */
         phone_a_rect(node,nr,&nx,&ny);phone_a_rect(clip,cr,&cx,&cy);
         float hr[4],hx,hy;phone_a_rect(rd64(clip+0x230),hr,&hx,&hy);
         /* Header is a stable native origin; queued clip size callbacks can

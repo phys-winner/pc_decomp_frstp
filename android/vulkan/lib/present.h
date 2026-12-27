@@ -21,11 +21,12 @@ struct SwapChainObject : Object {
     uint32_t acquire_index = 0;
     std::atomic<bool> recreate{false};
     /* Swap chain images: the back buffer size (the compositor scales), or the window size when the
-     * "Upscaling" row asks for FSR 1, which the presenter then draws from the back buffer. */
+     * "Upscaling" row asks for FSR 1 or SGSR 1, which the presenter then draws from the back buffer. */
     uint32_t out_width = 0, out_height = 0;
     VkSurfaceTransformFlagBitsKHR transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
     VkSurfaceTransformFlagBitsKHR surface_transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
     int upscaler = 0;
+    bool fifo = true;                   /* the present mode asked for: see fifo_present */
     std::vector<VkImageView> views;
     VkImageView back_view = VK_NULL_HANDLE;
     Texture* back_view_of = nullptr;

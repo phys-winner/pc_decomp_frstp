@@ -3,6 +3,7 @@
 #include "text_input.h"
 #include "temperature_ui.h"
 #include "../dxvk/bridge.h"
+void fp_port_frame_limit_update(CPU *cpu); /* port_frame_limit.inc in unit 0959 */
 void L_000140D8DB10(CPU* c){win64_d3d11_save_photo(c);c->rip=pop64(c);}
 void L_000140D8E470(CPU* c){
     CPU request=*c;request.rsp=(request.rsp-512)&~UINT64_C(15);
@@ -39,7 +40,7 @@ void L_0001419EF190(CPU* c){fp_mobile_panels_created(c,fp_original_L_0001419EF19
 void L_000141250610(CPU* c){fp_mobile_camera_before(c);fp_original_L_000141250610(c);fp_mobile_camera_after(c);}
 void L_00014124C7B0(CPU* c){fp_mobile_camera_destroy();fp_original_L_00014124C7B0(c);}
 void L_000140EC6200(CPU* c){fp_mobile_ui_scale();fp_original_L_000140EC6200(c);}
-void L_000140EC7240(CPU* c){uint64_t screen=c->rcx;fp_temperature_ui_before(c);fp_mobile_ui_before(c);fp_original_L_000140EC7240(c);fp_mobile_ui_after(c,screen);fp_mobile_text_process(c);}
+void L_000140EC7240(CPU* c){uint64_t screen=c->rcx;fp_temperature_ui_before(c);fp_mobile_ui_before(c);fp_original_L_000140EC7240(c);fp_mobile_ui_after(c,screen);fp_mobile_text_process(c);fp_port_frame_limit_update(c);}
 
 void L_000140E74B30(CPU* c){
     uint64_t game=c->rcx,epoch=win64_window_ui_begin();uint32_t frame=rd32(game+0x444);
@@ -50,3 +51,11 @@ void L_000140E74B30(CPU* c){
 void L_000140F99F00(CPU* c){if(!fp_temperature_ui_position(c,fp_original_L_000140F99F00))fp_mobile_ui_position(c,fp_original_L_000140F99F00);}
 void L_000140F9D240(CPU* c){fp_mobile_ui_template(c,fp_original_L_000140F9D240);}
 void L_000140F9B260(CPU* c){fp_mobile_ui_backing(c);fp_temperature_ui_gather(c,fp_cpu_original_L_000140F9B260);}
+/* UI: does a screen hide the 3D view? The renderer (140E742EF) asks once a frame and then leaves the view out. */
+unsigned fp_city_leave_out(unsigned hidden);
+void fp_cpu_original_L_000140EA93B0(CPU*);
+void L_000140EA93B0(CPU* c){
+    uint64_t caller=rd64(c->rsp);fp_cpu_original_L_000140EA93B0(c);
+    if(caller!=UINT64_C(0x140E742F4))return;
+    unsigned hidden=(c->rax&255)!=0;if(fp_city_leave_out(hidden)&&!hidden)c->rax=(c->rax&~UINT64_C(255))|1;
+}

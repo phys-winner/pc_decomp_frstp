@@ -6,7 +6,12 @@ import subprocess
 
 def test_shared_ui_disable_mask():
     root = Path(__file__).resolve().parents[1]
+    from windows_host import mobile_ui_fix_fixture
     for android in (False, True):
+        result = mobile_ui_fix_fixture(root, android)
+        if result is not None:
+            assert '23 independent fixes' in result.stdout
+            continue
         command = ['cc', '-std=c11', '-D_GNU_SOURCE', '-Wall', '-Wextra', '-Werror']
         if android:
             command += ['-D__ANDROID__']

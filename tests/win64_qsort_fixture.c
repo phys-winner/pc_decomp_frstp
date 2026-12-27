@@ -26,6 +26,7 @@ static _Thread_local unsigned char fixture_teb[256];
 uint64_t frostpunk_teb_read(uint64_t offset,unsigned bytes){uint64_t value=0;if(offset+bytes>sizeof(fixture_teb))abort();memcpy(&value,fixture_teb+offset,bytes);return value;}
 void frostpunk_teb_write(uint64_t offset,uint64_t value,unsigned bytes){if(offset+bytes>sizeof(fixture_teb))abort();memcpy(fixture_teb+offset,&value,bytes);}
 #endif
+int64_t g_image_delta;
 #include <inttypes.h>
 #include <math.h>
 #include <time.h>

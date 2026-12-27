@@ -157,7 +157,8 @@ public final class GameWatchActivity extends Activity {
             String fallback = "";
             if (rendererWatched) {
                 title = FrostpunkHooks.panvkRenderer(renderer)
-                    ? say("PanVK stopped", "Сбой PanVK") : say("Native Vulkan stopped", "Сбой нативного Vulkan");
+                    ? say("PanVK stopped", "Сбой PanVK") : FrostpunkHooks.NATIVE_RADV_RENDERER.equals(renderer)
+                    ? say("RADV stopped", "Сбой RADV") : say("Native Vulkan stopped", "Сбой нативного Vulkan");
                 fallback = say("Open Renderer in the launcher to select a driver or retry this one.",
                     "В разделе рендеринга лаунчера можно выбрать драйвер или повторить попытку с текущим.");
                 if (rendererOnly) {

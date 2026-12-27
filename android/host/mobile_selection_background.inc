@@ -2,7 +2,7 @@
 // The three backplate layers have native anchor-driven nine-slice children.
 typedef struct {uint64_t root,controller,background;uint32_t id,background_id;unsigned seen,closing,hidden;} selection_close_state;
 static selection_close_state selection_closes[16];
-static unsigned selection_close_count;
+UI_LIST(selection_close_table,"closes",selection_closes);
 
 static unsigned selection_background(CPU *cpu,uint64_t root,float width,float height) {
     const char *root_name=law_photo_name(root);
@@ -12,10 +12,10 @@ static unsigned selection_background(CPU *cpu,uint64_t root,float width,float he
     uint64_t controller=panels?rd64(panels+0x240):0,reference=controller?rd64(controller+0xa8):0;
     if(controller&&rd64(controller)==GVA(0x14212E5D8)&&reference&&rd64(reference)==root){
         uint32_t id=rd32(root+0x1e4);unsigned i=0;
-        for(;i<selection_close_count;++i)if(selection_closes[i].root==root&&selection_closes[i].id==id&&selection_closes[i].controller==controller)break;
-        if(i==selection_close_count&&i<16)selection_closes[selection_close_count++]=(selection_close_state){.root=root,.controller=controller,.id=id};
+        for(;i<selection_close_table.count;++i)if(selection_closes[i].root==root&&selection_closes[i].id==id&&selection_closes[i].controller==controller)break;
+        if(i==selection_close_table.count)i=(unsigned)ui_table_add(&selection_close_table,root,id,&(selection_close_state){.root=root,.controller=controller,.id=id});
         if(i<16){
-            state=&selection_closes[i];
+            state=&selection_closes[i];ui_table_touch(&selection_close_table,i,root);
             if(rd64(controller+0xd0)){state->seen=1;state->closing=0;}
             // Native close clears ActiveSubPanel/Idx before the root's hide animation finishes.
             else if(state->seen&&rd32(controller+0xd8)==UINT32_MAX)state->closing=applied_scale>100;

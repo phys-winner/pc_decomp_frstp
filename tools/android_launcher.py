@@ -9,8 +9,14 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = 'com.frostpunk.staticrecomp'
-VERSION = ('0.5.1-dev', 12)
+VERSION = ('0.6-dev', 13)
 LANGUAGES = ('en', 'ru', 'de', 'pl', 'fr', 'es', 'it', 'pt-BR', 'tr', 'ja', 'ko', 'zh-CN', 'fa', 'cs', 'hu')
+# Files of the Steam depot that the port never opens: Windows libraries replaced by host code (only their names
+# occur in the import table), dependencies of those libraries, and metadata of Windows tools. Another size or a
+# missing copy is logged and does not stop the start. Everything else is read by the game and stays exact.
+OPTIONAL_GAME_FILES = ('AnselSDK64.dll', 'ChromaAppInfo.xml', 'PCTouchHelper.dll', 'libcurl.dll', 'libeay32.dll',
+                       'libssh2.dll', 'newsfeed.dll', 'openfontlicense.txt', 'ssleay32.dll', 'steam_api64.dll',
+                       'steam_appid.txt')
 
 
 def game_input_manifest(port_ui_variants=()):
@@ -23,8 +29,9 @@ def game_input_manifest(port_ui_variants=()):
         for archive in resource['archives']:
             for suffix in ('.dat', '.idx'):
                 sizes[archive['stem'] + suffix].add(archive['output'][suffix]['bytes'])
-    # The validated texture converter retains the entry count but changes the data length.
-    return ''.join(('*' if name == 'textures-s3.dat' else ','.join(map(str, sorted(values)))) + '\t' + name + '\n'
+    # The validated texture converter retains the entry count but changes the data length. '?' marks an optional file.
+    return ''.join(('*' if name == 'textures-s3.dat' else '?' * (name in OPTIONAL_GAME_FILES) +
+                    ','.join(map(str, sorted(values)))) + '\t' + name + '\n'
                    for name, values in sorted(sizes.items()))
 
 
@@ -33,6 +40,7 @@ def game_data_contract():
     return dict(schema_version=2, kind='frostpunk-game-data', complete=True, package=PACKAGE,
                 original_exe_sha256=originals['Frostpunk.exe']['sha256'],
                 files={name: dict(row, kind='original') for name, row in originals.items()},
+                optional_files=list(OPTIONAL_GAME_FILES),
                 optional_resources={kind: dict(marker=kind + '.json', sha256=hashlib.sha256((ROOT / ('android/game-data-' + kind + '.json')).read_bytes()).hexdigest())
                                     for kind in ('port-ui', 'switch-ui')},
                 storage='Folder or stored ZIP with prefixed resources in the same root',
@@ -78,6 +86,7 @@ def prepare(work, manifest_text):
     launcher = importlib.util.module_from_spec(module_spec)
     module_spec.loader.exec_module(launcher)
     launcher.LANGUAGES = LANGUAGES
+    launcher.KINDS += ('radv',)  # radv_extensions
     work = Path(work).resolve()
     assert work.is_relative_to((ROOT / 'build').resolve())
     work.mkdir(parents=True, exist_ok=True)
@@ -106,6 +115,7 @@ def prepare(work, manifest_text):
     shutil.copyfile(ROOT / 'android/launcher-localization.json', Path(result['assets']) / 'launcher/translations.json')
     base_extensions(result)
     renderer_extensions(result)
+    radv_extensions(result)
     activity = activity_extensions(result)
     ui = next(Path(p) for p in result['sources'] if Path(p).name == 'Ui.java')
     ui.write_text(snow_java(ui.read_text(encoding='utf-8')), encoding='utf-8')
@@ -205,6 +215,8 @@ def base_extensions(result):
         # The CUBOT linear-gralloc workaround of PanVK: on by device, the player can switch it.
         '        set("PORT_PANVK_DRIVER", panvk != null ? panvk.getAbsolutePath() : "");\n':
             '        set("PORT_PANVK_DRIVER", panvk != null ? panvk.getAbsolutePath() : "");\n'
+            '        File radv = VulkanDriver.RADV.chosen(activity);\n'
+            '        set("PORT_RADV_DRIVER", radv != null ? radv.getAbsolutePath() : "");\n'
             '        set("MESA_GRALLOC_LINEAR", FrostpunkDevice.mesaGrallocLinear(activity, Build.DEVICE) ? "1" : "0");\n',
     })
     patch(result, 'Diagnostics.java', {
@@ -252,6 +264,86 @@ def renderer_extensions(result):
     })
 
 
+def radv_extensions(result):
+    """A third custom driver kind, "radv" (Mesa RADV on Samsung Xclipse), beside the base's Turnip and PanVK. The APK
+    carries no such driver: the row and its slot appear on an Xclipse GPU only (android/launcher/FrostpunkRadv.java)."""
+    patch(result, 'Spec.java', {
+        'boolean vulkanKind() { return "vulkan".equals(kind) || "turnip".equals(kind) || "panvk".equals(kind); }':
+            'boolean vulkanKind() { return "vulkan".equals(kind) || "turnip".equals(kind) || "panvk".equals(kind) || "radv".equals(kind); }',
+        'String driverKey() { return "turnip".equals(kind) || "panvk".equals(kind) ? kind : "stock"; }':
+            'String driverKey() { return "turnip".equals(kind) || "panvk".equals(kind) || "radv".equals(kind) ? kind : "stock"; }',
+        '("panvk".equals(kind) && probe.isEmpty())': '(("panvk".equals(kind) || "radv".equals(kind)) && probe.isEmpty())',
+    })
+    patch(result, 'VulkanDriver.java', {
+        'TURNIP("turnip"), PANVK("panvk");': 'TURNIP("turnip"), PANVK("panvk"), RADV("radv");',
+        '                Matcher library = LIBRARY.matcher(text), title = NAME.matcher(text);\n':
+            '                if (this == RADV) FrostpunkRadv.checkPackage(text, android.os.Build.VERSION.SDK_INT);\n'
+            '                Matcher library = LIBRARY.matcher(text), title = NAME.matcher(text);\n',
+    })
+    patch(result, 'Probe.java', {
+        'String nativeProbe(String libraryDir, String driver, boolean panvk);': 'String nativeProbe(String libraryDir, String driver, int kind);',
+        'nativeProbe(libraries, null, false)': 'nativeProbe(libraries, null, 0)',
+        'own != null ? own.getAbsolutePath() : mode.driver, "panvk".equals(mode.kind));':
+            'own != null ? own.getAbsolutePath() : mode.driver, "radv".equals(mode.kind) ? 2 : "panvk".equals(mode.kind) ? 1 : 0);',
+        '        write(new File(dir, REPORT), key + "\\n" + stock + turnip + panvk);\n':
+            '        Spec.Mode radvMode = FrostpunkRadv.mode(spec);\n'
+            '        String radv = radvMode == null || ownRadv == null ? "" : "radv.status=skipped\\n";\n'
+            '        if (ownRadv != null && canProbe(radvMode, ownRadv) && FrostpunkRadv.xclipse(this, stockReport)) {\n'
+            '            write(new File(dir, PARTIAL), key + "\\n" + stock + turnip + panvk);\n'
+            '            write(new File(dir, STAGE), key + "\\nradv\\n");\n'
+            '            radv = custom(radvMode, ownRadv, libraries);\n'
+            '        }\n'
+            '        write(new File(dir, REPORT), key + "\\n" + stock + turnip + panvk + radv);\n',
+        '"Vulkan check:\\n" + stock + turnip + panvk);': '"Vulkan check:\\n" + stock + turnip + panvk + radv);',
+        'ownPanvk = VulkanDriver.PANVK.chosen(this);\n': 'ownPanvk = VulkanDriver.PANVK.chosen(this), ownRadv = VulkanDriver.RADV.chosen(this);\n',
+        '        if ("panvk".equals(mode.kind)) return VulkanDriver.PANVK.chosen(context);\n':
+            '        if ("panvk".equals(mode.kind)) return VulkanDriver.PANVK.chosen(context);\n'
+            '        if ("radv".equals(mode.kind)) return VulkanDriver.RADV.chosen(context);\n',
+        # The key changes only with an imported RADV, so every other device keeps its report.
+        '"|panvk:" + VulkanDriver.identity(panvk) : "";\n':
+            '"|panvk:" + VulkanDriver.identity(panvk) : "";\n'
+            '        File radv = FrostpunkRadv.mode(spec) == null ? null : VulkanDriver.RADV.chosen(context);\n'
+            '        if (radv != null) pan += "|radv:" + VulkanDriver.identity(radv);\n',
+        '("panvk".equals(driver) ? "panvk.status=crash\\n"': '("panvk".equals(driver) || "radv".equals(driver) ? driver + ".status=crash\\n"',
+    })
+    patch(result, 'Renderers.java', {
+        '            if (mode == null) continue;\n':
+            '            if (mode == null || ("radv".equals(mode.kind) && !FrostpunkRadv.xclipse(context, report))) continue;\n',
+        '        Spec.Option needed = mode.option.isEmpty() ? null : spec.option(mode.option);\n':
+            '        if ("radv".equals(mode.kind)) {\n'
+            '            Status absent = FrostpunkRadv.unavailable(context, mode);\n'
+            '            if (absent != null) return absent;\n'
+            '        }\n'
+            '        Spec.Option needed = mode.option.isEmpty() ? null : spec.option(mode.option);\n',
+        'if (!turnip && !"panvk".equals(mode.kind) && (report == null': 'if (!turnip && !"panvk".equals(mode.kind) && !"radv".equals(mode.kind) && (report == null',
+        'return new Status(mode, !"panvk".equals(mode.kind), false, Texts.t(context, probing':
+            'return new Status(mode, !"panvk".equals(mode.kind) && !"radv".equals(mode.kind), false, Texts.t(context, probing',
+        '        boolean partialBc = false;\n':
+            '        if ("radv".equals(driver)) {\n'
+            '            if (status.isEmpty() || "skipped".equals(status))\n'
+            '                return new Status(mode, false, false, Texts.t(context, Texts.R_UNCHECKED));\n'
+            '            if (("ok".equals(status) || "missing".equals(status)) && !FrostpunkRadv.identity(report))\n'
+            '                return new Status(mode, false, false, Texts.fmt(context, Texts.R_ERROR, "RADV driver not active"));\n'
+            '        }\n'
+            '        boolean partialBc = false;\n',
+    })
+    patch(result, 'RendererInfo.java', {
+        'panvk = "panvk".equals(kind);\n': 'panvk = "panvk".equals(kind), radv = "radv".equals(kind);\n',
+        'if (!turnip && !panvk && !"vulkan".equals(kind)) return configured;': 'if (!turnip && !panvk && !radv && !"vulkan".equals(kind)) return configured;',
+        'turnip || panvk ? kind : "stock"': 'turnip || panvk || radv ? kind : "stock"',
+        'api.isEmpty() && !turnip && !panvk && stock': 'api.isEmpty() && !turnip && !panvk && !radv && stock',
+        'panvk ? "Vulkan (PanVK)" : systemTitle': 'panvk ? "Vulkan (PanVK)" : radv ? "Vulkan (RADV)" : systemTitle',
+    })
+    patch(result, 'SystemInfo.java', {
+        'String prefix = "panvk".equals(kind) || "turnip".equals(kind) ? kind': 'String prefix = "panvk".equals(kind) || "turnip".equals(kind) || "radv".equals(kind) ? kind',
+        'boolean vulkan = "vulkan".equals(kind) || "turnip".equals(kind) || "panvk".equals(kind);':
+            'boolean vulkan = "vulkan".equals(kind) || "turnip".equals(kind) || "panvk".equals(kind) || "radv".equals(kind);',
+        '        if ("turnip".equals(kind) || "panvk".equals(kind)) {\n': '        if ("turnip".equals(kind) || "panvk".equals(kind) || "radv".equals(kind)) {\n',
+        'Os.getenv("turnip".equals(kind) ? "PORT_TURNIP_DRIVER" : "PORT_PANVK_DRIVER")':
+            'Os.getenv("turnip".equals(kind) ? "PORT_TURNIP_DRIVER" : "radv".equals(kind) ? "PORT_RADV_DRIVER" : "PORT_PANVK_DRIVER")',
+    })
+
+
 def activity_extensions(result):
     """Frostpunk's screens and checks inside the shared LauncherActivity (android/launcher/launch_checks.java.inc)."""
     edits = {
@@ -262,7 +354,33 @@ def activity_extensions(result):
             'title.isEmpty() ? (panvk ? Texts.t(this, Texts.TURNIP_BUILTIN) : "purple-turnip T30 (Mesa)") : title), 14, ui.text));',
         '        if (panvkDrivers) driverControls(card, VulkanDriver.PANVK, ASK_PANVK_DRIVER);\n':
             '        if (panvkDrivers) driverControls(card, VulkanDriver.PANVK, ASK_PANVK_DRIVER);\n'
+            '        fpRadvControls(card, probe);\n'
             '        fpWorkarounds(card, spec.mode(effective), probe);\n',
+        # The RADV slot (radv_extensions): the same picker and import as Turnip and PanVK.
+        '    private static final int ASK_PANVK_DRIVER = 8;\n':
+            '    private static final int ASK_PANVK_DRIVER = 8;\n    private static final int ASK_RADV_DRIVER = 32;\n',
+        'boolean driver = request == ASK_DRIVER || request == ASK_PANVK_DRIVER;':
+            'boolean driver = request == ASK_DRIVER || request == ASK_PANVK_DRIVER || request == ASK_RADV_DRIVER;',
+        'importDriver(request == ASK_PANVK_DRIVER ? VulkanDriver.PANVK : VulkanDriver.TURNIP,':
+            'importDriver(request == ASK_RADV_DRIVER ? VulkanDriver.RADV : request == ASK_PANVK_DRIVER ? VulkanDriver.PANVK : VulkanDriver.TURNIP,',
+        'note(Texts.RENDERER, Texts.fmt(this, panvk ? Texts.PANVK_DRIVER : Texts.TURNIP_DRIVER, title), false);':
+            'note(Texts.RENDERER, driver == VulkanDriver.RADV ? FrostpunkRadv.title(this, title)\n'
+            '                : Texts.fmt(this, panvk ? Texts.PANVK_DRIVER : Texts.TURNIP_DRIVER, title), false);',
+        'note(Texts.RENDERER, Texts.fmt(this, panvk ? Texts.E_PANVK : Texts.E_TURNIP, String.valueOf(problem.getMessage())), true);':
+            'note(Texts.RENDERER, driver == VulkanDriver.RADV ? FrostpunkRadv.importProblem(this, problem)\n'
+            '                : Texts.fmt(this, panvk ? Texts.E_PANVK : Texts.E_TURNIP, String.valueOf(problem.getMessage())), true);',
+        '!VulkanDriver.PANVK.unused(this).isEmpty()) {': '!VulkanDriver.PANVK.unused(this).isEmpty() || !VulkanDriver.RADV.unused(this).isEmpty()) {',
+        # Another build of Frostpunk.exe is refused before the import, with its details (FrostpunkExe).
+        '                return new Object[] {zip, plan, path};\n':
+            '                FrostpunkExe.check(this, zip, plan);\n                return new Object[] {zip, plan, path};\n',
+        '            if (!check.cancelled()) error(Texts.failure(this, Failure.of(e)));\n':
+            '            if (!check.cancelled() && !fpExe(e)) error(Texts.failure(this, Failure.of(e)));\n',
+        "        }, e -> { setBusy(null); error(Texts.failure(this, Failure.of(e))); });\n    }\n\n    /** Off the UI thread: the other distributions'":
+            "        }, e -> { setBusy(null); if (!fpExe(e)) error(Texts.failure(this, Failure.of(e))); });\n    }\n\n    /** Off the UI thread: the other distributions'",
+        '        boolean copied = Diagnostics.copy(this, report);\n':
+            '        String exe = State.get(this, State.CHOICES, FrostpunkExe.DETAILS, "");\n'
+            '        if (!exe.isEmpty()) report += "\\n" + exe;\n'
+            '        boolean copied = Diagnostics.copy(this, report);\n',
         # Play card: why no renderer of this build can run here; conversion started by Play reports there.
         '            card.addView(ui.buttons(play));':
             '            String problem = running || d != selected ? null : fpDeviceProblem(d);\n'
@@ -406,40 +524,31 @@ def snow_java(text):
     return text
 
 
-def build_probe(launcher, work, package):
-    source = Path(launcher.PROBE_SOURCE)
-    text = source.read_text(encoding='utf-8')
+def probe_text(text):
+    """The shared vulkan_probe.c with what Frostpunk's rows ask; it includes the headers of PROBE_HEADERS."""
+    include = '#include "replacements/vulkan_driver.h"\n'
+    assert text.count(include) == 1
+    text = text.replace(include, include + '#include "start_gate.h"\n')
     compat_anchor = '    free(extensions);'
     assert text.count(compat_anchor) == 1
     text = text.replace(compat_anchor, '''
-    /* The 1.1 native compatibility profile deliberately requires no dynamic rendering/EDS. */
-    VkPhysicalDeviceShaderDrawParametersFeatures compat_draw = {0};
-    VkPhysicalDeviceVulkanMemoryModelFeatures compat_memory = {0};
-    VkPhysicalDeviceFeatures2 compat_features = {0};
-    compat_draw.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES;
-    compat_memory.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_MEMORY_MODEL_FEATURES;
-    compat_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
-    int compat_memory_api = p.apiVersion >= VK_API_VERSION_1_2 ||
-        (extensions && port_has(extensions, count, "VK_KHR_vulkan_memory_model"));
-    compat_features.pNext = &compat_draw;
-    if (compat_memory_api) compat_draw.pNext = &compat_memory;
-    if (features2 && app.apiVersion >= VK_API_VERSION_1_1 && p.apiVersion >= VK_API_VERSION_1_1)
-        features2(chosen, &compat_features);
-    int compat_queue = 0;
-    if (queues) {
-        uint32_t n = 0; queues(chosen, &n, NULL);
-        VkQueueFamilyProperties *q = calloc(n ? n : 1, sizeof *q);
-        if (q) {
-            queues(chosen, &n, q);
-            for (uint32_t i = 0; i < n; ++i)
-                if (q[i].queueCount && (q[i].queueFlags & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT)) ==
-                    (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT)) compat_queue = 1;
-            free(q);
-        }
+    /* The renderer's Vulkan 1.1 profile (compat_needs.h), and for Android's own driver the check of the game's start
+     * (start_gate.h): the same code decides here and in startup_gpu.c. */
+    FpCompatFacts compat_facts;
+    char compat_missing[256];
+    fp_compat_query(gipa, instance, chosen, p.apiVersion, &compat_facts);
+    int native_compat = !fp_compat_missing(&compat_facts, compat_missing, sizeof compat_missing);
+    if (!driver_path) {
+        FpStartGate gate;
+        memset(&gate, 0, sizeof gate);
+        uint32_t gpus = 0;
+        if (!properties2) { gate.result = FP_GATE_FEATURES; snprintf(gate.missing, sizeof gate.missing, "Vulkan 1.1 loader"); }
+        else if (enumerate(instance, &gpus, NULL) != VK_SUCCESS || gpus != 1) {
+            gate.result = FP_GATE_FEATURES; snprintf(gate.missing, sizeof gate.missing, "one Vulkan GPU (%u found)", gpus);
+        } else fp_start_gate(gipa, instance, chosen, properties2, features, formats, NULL, 0, &gate);
+        port_line(r, prefix, "startGate", gate.result);
+        if (gate.missing[0]) port_line(r, prefix, "startMissing", gate.missing);
     }
-    int native_compat = app.apiVersion >= VK_API_VERSION_1_1 && p.apiVersion >= VK_API_VERSION_1_1 &&
-        compat_memory_api && compat_memory.vulkanMemoryModel && compat_draw.shaderDrawParameters &&
-        compat_queue && caps.swapchain && caps.android_surface;
     port_line(r, prefix, "nativeCompat", native_compat ? "1" : "0");
 ''' + compat_anchor)
     anchor = '    caps.null_descriptor = r2.nullDescriptor;'
@@ -488,10 +597,36 @@ def build_probe(launcher, work, package):
     port_line(r, prefix, "vulkanMemoryModel", v12.vulkanMemoryModel ? "1" : "0");
     port_line(r, prefix, "shaderDrawParameters", draw.shaderDrawParameters ? "1" : "0");
 ''')
+    # radv_extensions: the custom driver's kind (0 Turnip, 1 PanVK, 2 RADV) instead of a PanVK flag.
+    for before, after in {
+        'jstring directory, jstring driver, jboolean panvk)': 'jstring directory, jstring driver, jint kind)',
+        '        const char *prefix = panvk ? "panvk" : "turnip";': '        const int panvk = kind == 1;\n        const char *prefix = kind == 2 ? "radv" : panvk ? "panvk" : "turnip";',
+        'port_probe(gipa, prefix, !panvk, ': 'port_probe(gipa, prefix, kind == 0, ',
+        '"(Ljava/lang/String;Ljava/lang/String;Z)Ljava/lang/String;"': '"(Ljava/lang/String;Ljava/lang/String;I)Ljava/lang/String;"',
+        '    if (driver_path && !turnip && (p.vendorID': """    if (driver_path && !strcmp(prefix, "radv")) {
+        /* AMD's vendor id, or Samsung's from a patched build; the imported file itself must be the active driver. */
+        int active = (p.vendorID == 0x1002 || p.vendorID == 0x144d) && driver_id == VK_DRIVER_ID_MESA_RADV && port_vulkan_driver_mapped(driver_path);
+        port_line(r, prefix, "status", !active ? "error" : gaps ? "missing" : "ok");
+        if (!active) port_line(r, prefix, "error", "RADV driver not active");
+    } else if (driver_path && !turnip && (p.vendorID""",
+    }.items():
+        if text.count(before) != 1:
+            raise RuntimeError('vulkan_probe.c: anchor drift: ' + before)
+        text = text.replace(before, after)
+    return text
+
+
+PROBE_HEADERS = ('compat_needs.h', 'start_gate.h')
+
+
+def build_probe(launcher, work, package):
+    source = Path(launcher.PROBE_SOURCE)
     path = work / 'probe/vulkan_probe.c'
     shutil.rmtree(path.parent, ignore_errors=True)
     shutil.copytree(source.parent, path.parent)
-    path.write_text(text, encoding='utf-8')
+    for header in PROBE_HEADERS:
+        shutil.copy2(ROOT / 'android/gpu' / header, path.parent)
+    path.write_text(probe_text(source.read_text(encoding='utf-8')), encoding='utf-8')
     launcher.PROBE_SOURCE = path
     try:
         return launcher.build_probe(path.parent, package, ndk=ndk_root())

@@ -1642,11 +1642,13 @@ void win64_init(uint64_t image,size_t image_bytes,uint64_t stack,size_t stack_by
     }
     {
         /* Pixel 8 GiB / PanVK: world-map tessellation scratch causes LOW_MEMORY (Q33).
-         * Turnip: terrain/water/shadow tessellation causes GPU hangs. Row 34 opts in
+         * Turnip: terrain/water/shadow tessellation causes GPU hangs. RADV on Xclipse: an
+         * imported driver nobody could test here, so it starts with the same safe default. Row 34 opts in
          * after a localized warning; driver debug properties still force it on. */
         const char *driver=getenv("FROSTPUNK_VULKAN_DRIVER");char keep[PROP_VALUE_MAX]={0};
-        int affected=driver&&(!strcmp(driver,"turnip")||!strcmp(driver,"panvk"));
-        const char *property=driver&&!strcmp(driver,"turnip")?"debug.fp.turnip_tessellation":"debug.fp.panvk_tessellation";
+        int affected=driver&&(!strcmp(driver,"turnip")||!strcmp(driver,"panvk")||!strcmp(driver,"radv"));
+        const char *property=driver&&!strcmp(driver,"turnip")?"debug.fp.turnip_tessellation":
+            driver&&!strcmp(driver,"radv")?"debug.fp.radv_tessellation":"debug.fp.panvk_tessellation";
         int forced=affected&&__system_property_get(property,keep)>0&&!strcmp(keep,"1");
         uint32_t row=fp_port_setting_get(FP_SETTING_TESSELLATION);
         static const char flag[]=" -disableTessellation";
